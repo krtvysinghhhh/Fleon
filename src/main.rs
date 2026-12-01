@@ -296,6 +296,28 @@ impl Parser {
                 let right = self.value()?;
                 return Ok(Output::Bool((value == right) != unequal));
             }
+            if matches!(
+                self.tokens[self.current].kind,
+                Kind::Less | Kind::Greater | Kind::LessEqual | Kind::GreaterEqual
+            ) {
+                let Output::Number(left) = value else {
+                    return Err(error(at, "ordered comparisons require integers"));
+                };
+                let less = matches!(self.tokens[self.current].kind, Kind::Less);
+                let greater = matches!(self.tokens[self.current].kind, Kind::Greater);
+                let less_equal = matches!(self.tokens[self.current].kind, Kind::LessEqual);
+                self.current += 1;
+                let right = self.integer()?;
+                return Ok(Output::Bool(if less {
+                    left < right
+                } else if greater {
+                    left > right
+                } else if less_equal {
+                    left <= right
+                } else {
+                    left >= right
+                }));
+            }
             return Ok(value);
         }
         if let Kind::Text(text) = &self.tokens[self.current].kind {
@@ -644,6 +666,13 @@ mod tests {
     #[test]
     fn compares_named_values() {
         assert_eq!(parse("fn main() { let message = \"hi\" let enabled = true print(message == \"hi\") print(enabled != false) }").unwrap(), vec![Output::Bool(true), Output::Bool(true)]);
+    }
+    #[test]
+    fn compares_named_integers_by_order() {
+        assert_eq!(
+            parse("fn main() { let score = 84 print(score >= 75) }").unwrap(),
+            vec![Output::Bool(true)]
+        );
     }
     #[test]
     fn negates_booleans() {
