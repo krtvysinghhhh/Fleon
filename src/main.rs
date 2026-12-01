@@ -409,7 +409,7 @@ fn run() -> Result<(), String> {
     let input = args
         .next()
         .ok_or_else(|| "usage: fleonc <source.fl> [-o <program>]".to_owned())?;
-    if input == "--version" && args.next().is_none() {
+    if (input == "--version" || input == "-V") && args.next().is_none() {
         println!("fleonc {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
