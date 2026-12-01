@@ -2,9 +2,9 @@
 
 Fleon is an experimental, native-compiled programming language. Its initial direction is a small, safe core with a clear path to richer systems programming features.
 
-## v0.0.2 — working macOS ARM64 compiler
+## Current prototype — ARM64 macOS compiler
 
-`fleonc` currently compiles one complete Fleon program shape into a native macOS ARM64 executable:
+`fleonc` compiles a limited Fleon subset into a native macOS ARM64 executable:
 
 ```fleon
 fn main() {
@@ -26,6 +26,7 @@ cargo build --release
 ```
 
 For a conditional example, compile `examples/conditions.fl`; it prints `B`.
+`examples/typed-functions.fl` demonstrates typed compile-time functions.
 
 ### Verify
 
@@ -34,17 +35,18 @@ cargo test
 file hello
 ```
 
-### Verified locally for v0.0.2
+### Verification
 
-On an Apple Silicon Mac running macOS, `cargo fmt --check`, three parser unit
-tests, and one end-to-end compiler test passed. The end-to-end test verified
-that the generated executable is Mach-O ARM64 and that it prints its expected
-output. These checks validate this limited milestone only; they are not a
-general performance benchmark.
+Run `cargo fmt --check`, `cargo test`, and `cargo build --release` before
+publishing changes. The integration test compiles and runs an ARM64 executable.
+No performance comparison has been established.
 
 ## Current limitations
 
-This is a deliberately narrow milestone, not a general-purpose language yet. It supports only `fn main()` containing one `print("text")` statement. It requires macOS on Apple Silicon and Apple Clang. There is no type system, memory model, standard library, optimizer, package manager, cross-platform backend, or performance claim beyond compiling the demonstrated program with Clang's `-O2` flag.
+This is an early language prototype. Functions have one return expression and
+execute at compile time. It requires Apple Silicon macOS and Apple Clang. It
+does not yet have a memory model, standard library, package manager, direct
+backend, or cross-platform support.
 
 ## License
 
