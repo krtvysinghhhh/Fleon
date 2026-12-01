@@ -282,11 +282,21 @@ impl Parser {
             let at = self.tokens[self.current].at;
             let name = name.clone();
             self.current += 1;
-            return self
+            let value = self
                 .names
                 .get(&name)
                 .cloned()
-                .ok_or_else(|| error(at, &format!("unknown name `{name}`")));
+                .ok_or_else(|| error(at, &format!("unknown name `{name}`")))?;
+            if matches!(
+                self.tokens[self.current].kind,
+                Kind::EqualEqual | Kind::BangEqual
+            ) {
+                let unequal = matches!(self.tokens[self.current].kind, Kind::BangEqual);
+                self.current += 1;
+                let right = self.value()?;
+                return Ok(Output::Bool((value == right) != unequal));
+            }
+            return Ok(value);
         }
         if let Kind::Text(text) = &self.tokens[self.current].kind {
             let text = text.clone();
@@ -627,6 +637,10 @@ mod tests {
             parse("fn main() { print(\"a\" == \"a\") print(\"a\" != \"b\") }").unwrap(),
             vec![Output::Bool(true), Output::Bool(true)]
         );
+    }
+    #[test]
+    fn compares_named_values() {
+        assert_eq!(parse("fn main() { let message = \"hi\" let enabled = true print(message == \"hi\") print(enabled != false) }").unwrap(), vec![Output::Bool(true), Output::Bool(true)]);
     }
     #[test]
     fn negates_booleans() {
