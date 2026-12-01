@@ -16,6 +16,11 @@ is rejected by the compiler.
 
 ## Source files
 
+A leading line such as `import "math/math.fl"` loads declarations relative
+to the importing file. Imported functions share one program-wide namespace.
+Each canonical file is loaded once. Import cycles, missing files, duplicate
+function names, and entry points in imported files are errors.
+
 Fleon source files use the `.fl` extension and UTF-8 text. A program contains
 one entry-point function:
 

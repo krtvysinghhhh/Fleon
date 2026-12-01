@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added local module imports, a portable evaluator and a WebAssembly output target.
+- Added project formatting, cross-backend language tests, local package builds with lock files, and a native reproducibility check.
+
 - Emit ARM64 assembly directly for compile-time output on macOS.
 
 - Fixed chained subtraction, arithmetic starting with a local binding, and comparisons starting with a function call.

@@ -1,0 +1,6 @@
+[package]
+name = "answer"
+entry = "main.fl"
+
+[dependencies]
+math = "math"

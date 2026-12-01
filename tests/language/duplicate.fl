@@ -1,0 +1,3 @@
+import "project/math/math.fl"
+fn double(x) { return x }
+fn main() {}

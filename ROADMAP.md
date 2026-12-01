@@ -12,6 +12,11 @@ behaviour, target boundary, and diagnostic expectations are defined in
 
 ## Next milestones
 
+Implemented local module imports, shared conformance fixtures, a Fleon test
+runner and indentation formatter, local package manifests and locks, and
+WebAssembly execution through a Node host. Reproducibility checking currently
+covers native program output on one toolchain.
+
 The compiler now parses declarations before `main` and evaluates typed calls
 at compile time. Next: robust function bodies and runtime calls, followed by
 modules, direct code generation, and target-independent tests.

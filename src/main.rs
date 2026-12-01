@@ -1,6 +1,8 @@
+mod modules;
+mod wasm;
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
     path::Path,
     process::{Command, ExitCode},
 };
@@ -762,9 +764,7 @@ fn arm64_source(program: Vec<Output>) -> String {
 }
 fn compile(input: &Path, output: &Path) -> Result<(), String> {
     use std::{io::Write, process::Stdio};
-    let program = parse(
-        &fs::read_to_string(input).map_err(|e| format!("cannot read {}: {e}", input.display()))?,
-    )?;
+    let program = parse(&modules::load(input)?)?;
     let mut child = Command::new("clang")
         .args(["-arch", "arm64", "-x", "assembler", "-", "-o"])
         .arg(output)
@@ -788,6 +788,32 @@ fn run() -> Result<(), String> {
     let input = args
         .next()
         .ok_or_else(|| "usage: fleonc <source.fl> [-o <program>]".to_owned())?;
+    if input == "wasm" {
+        let source = args.next().ok_or("usage: fleonc wasm <source.fl>")?;
+        if args.next().is_some() {
+            return Err("usage: fleonc wasm <source.fl>".into());
+        }
+        let bytes = wasm::emit(parse(&modules::load(Path::new(&source))?)?)?;
+        use std::io::Write;
+        return std::io::stdout()
+            .lock()
+            .write_all(&bytes)
+            .map_err(|e| e.to_string());
+    }
+    if input == "eval" {
+        let path = args.next().ok_or("usage: fleonc eval <source.fl>")?;
+        if args.next().is_some() {
+            return Err("usage: fleonc eval <source.fl>".into());
+        }
+        for value in parse(&modules::load(Path::new(&path))?)? {
+            match value {
+                Output::Number(n) => println!("{n}"),
+                Output::Text(s) => println!("{s}"),
+                Output::Bool(b) => println!("{b}"),
+            }
+        }
+        return Ok(());
+    }
     if (input == "--version" || input == "-V") && args.next().is_none() {
         println!("fleonc {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

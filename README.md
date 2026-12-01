@@ -30,6 +30,31 @@ For a conditional example, compile `examples/conditions.fl`; it prints `B`.
 
 ### Verify
 
+The portable evaluator runs a Fleon source file with `fleonc eval file.fl`.
+For WebAssembly, run `fleonc wasm file.fl > program.wasm` and
+`node tools/run-wasm.mjs program.wasm`. The module exports memory and
+`main()` and imports `env.write(address, byteLength)`. Both backends
+currently use compile-time values.
+
+Project tools require Python 3.11+. After building, set
+`export FLEONC="$PWD/target/release/fleonc"`. Examples:
+
+```sh
+python3 tools/fleon.py fmt --check tests/language/project/main.fl
+python3 tools/fleon.py test tests/language --backend wasm
+python3 tools/fleon.py lock tests/language/project/Fleon.toml
+python3 tools/fleon.py build --locked tests/language/project/Fleon.toml
+python3 tools/fleon.py verify-build tests/language/project/main.fl
+```
+
+The formatter normalizes line indentation and trailing whitespace. The test
+runner compares a Fleon program against its sibling `.out` file or checks a
+diagnostic substring from a sibling `.err` file. Supported test backends are
+`eval`, `native`, and `wasm`. Native execution requires Apple Silicon macOS.
+Packages use local source directories. Commit the manifest, sources and lock
+file together. The lock covers project sources and declared dependency sources.
+The reproducibility command compares two builds on the same machine and toolchain.
+
 ```sh
 cargo test
 file hello
