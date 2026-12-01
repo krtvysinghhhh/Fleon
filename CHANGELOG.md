@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Emit ARM64 assembly directly for compile-time output on macOS.
+
 - Fixed chained subtraction, arithmetic starting with a local binding, and comparisons starting with a function call.
 
 - Allowed compile-time integer function calls inside arithmetic expressions.

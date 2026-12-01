@@ -728,32 +728,57 @@ fn parse(source: &str) -> Result<Vec<Output>, String> {
     }
     .program()
 }
-fn c_source(output: Vec<Output>) -> String {
-    let body = output
-        .into_iter()
-        .map(|item| match item {
-            Output::Text(text) => format!("puts(\"{text}\");"),
-            Output::Number(number) => format!("printf(\"%lld\\n\", (long long){number});"),
-            Output::Bool(value) => format!("puts(\"{}\");", if value { "true" } else { "false" }),
-        })
-        .collect::<String>();
-    format!("#include <stdio.h>\nint main(void) {{ {body} }}\n")
+fn arm64_source(program: Vec<Output>) -> String {
+    use std::fmt::Write;
+    let mut code = String::from(
+        ".text\n.p2align 2\n.globl _main\n_main:\nstp x29, x30, [sp, #-16]!\nmov x29, sp\n",
+    );
+    let mut data = String::from(".section __TEXT,__const\n");
+    for (i, value) in program.into_iter().enumerate() {
+        let text = match value {
+            Output::Text(s) => s,
+            Output::Number(n) => n.to_string(),
+            Output::Bool(b) => b.to_string(),
+        };
+        writeln!(
+            code,
+            "adrp x0, Lstr{i}@PAGE\nadd x0, x0, Lstr{i}@PAGEOFF\nbl _puts"
+        )
+        .unwrap();
+        writeln!(data, "Lstr{i}:").unwrap();
+        for part in text.as_bytes().chunks(32) {
+            data.push_str(".byte ");
+            for byte in part {
+                write!(data, "{byte},").unwrap();
+            }
+            data.pop();
+            data.push('\n');
+        }
+        data.push_str(".byte 0\n");
+    }
+    code.push_str("mov w0, #0\nldp x29, x30, [sp], #16\nret\n");
+    code.push_str(&data);
+    code
 }
 fn compile(input: &Path, output: &Path) -> Result<(), String> {
+    use std::{io::Write, process::Stdio};
     let program = parse(
         &fs::read_to_string(input).map_err(|e| format!("cannot read {}: {e}", input.display()))?,
     )?;
-    let c = output.with_extension("fleon.c");
-    fs::write(&c, c_source(program)).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
-    let result = Command::new("clang")
-        .args(["-arch", "arm64", "-O2", "-x", "c"])
-        .arg(&c)
-        .args(["-o"])
+    let mut child = Command::new("clang")
+        .args(["-arch", "arm64", "-x", "assembler", "-", "-o"])
         .arg(output)
-        .status()
+        .stdin(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("could not run clang: {e}"))?;
-    let _ = fs::remove_file(c);
-    result
+    let sent = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(arm64_source(program).as_bytes());
+    let status = child.wait().map_err(|e| e.to_string())?;
+    sent.map_err(|e| e.to_string())?;
+    status
         .success()
         .then_some(())
         .ok_or_else(|| "clang could not produce an executable".into())

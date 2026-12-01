@@ -12,7 +12,7 @@ fn main() {
 }
 ```
 
-It validates the supported source form, generates a small C translation unit, and invokes Apple Clang with `-arch arm64 -O2`. The resulting program is a Mach-O ARM64 executable; `fleonc` itself is a Rust command-line compiler.
+Fleon emits ARM64 assembly for the evaluated program. Apple Clang assembles and links it into a Mach-O executable.
 
 The supported language subset and diagnostic expectations are defined in
 [LANGUAGE.md](LANGUAGE.md) and [DIAGNOSTICS.md](DIAGNOSTICS.md).
@@ -45,8 +45,7 @@ No performance comparison has been established.
 
 This is an early language prototype. Functions have one return expression and
 execute at compile time. It requires Apple Silicon macOS and Apple Clang. It
-does not yet have a memory model, standard library, package manager, direct
-backend, or cross-platform support.
+does not yet have a memory model, standard library, package manager, or cross-platform support.
 
 ## License
 
