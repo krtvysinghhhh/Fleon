@@ -19,6 +19,7 @@ enum Kind {
     Star,
     Slash,
     Equal,
+    EqualEqual,
     Let,
     Bool(bool),
     Name(String),
@@ -79,7 +80,12 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             b'=' => {
                 i += 1;
-                Kind::Equal
+                if i < bytes.len() && bytes[i] == b'=' {
+                    i += 1;
+                    Kind::EqualEqual
+                } else {
+                    Kind::Equal
+                }
             }
             b'"' => {
                 i += 1;
@@ -214,7 +220,13 @@ impl Parser {
             self.current += 1;
             Ok(Output::Bool(value))
         } else {
-            Ok(Output::Number(self.integer()?))
+            let left = self.integer()?;
+            if matches!(self.tokens[self.current].kind, Kind::EqualEqual) {
+                self.current += 1;
+                Ok(Output::Bool(left == self.integer()?))
+            } else {
+                Ok(Output::Number(left))
+            }
         }
     }
     fn statement(&mut self) -> Result<Option<Output>, String> {
@@ -413,6 +425,13 @@ mod tests {
     fn prints_booleans() {
         assert_eq!(
             parse("fn main() { print(true) print(false) }").unwrap(),
+            vec![Output::Bool(true), Output::Bool(false)]
+        );
+    }
+    #[test]
+    fn compares_integers_for_equality() {
+        assert_eq!(
+            parse("fn main() { print(42 == 42) print(42 == 7) }").unwrap(),
             vec![Output::Bool(true), Output::Bool(false)]
         );
     }

@@ -27,6 +27,8 @@ carriage return. Escape sequences are not supported yet.
 Boolean literals are `true` and `false`. They may be printed but are not
 implicitly converted to integers or text.
 
+Integer equality uses `==` and evaluates to a boolean.
+
 Integer addition, subtraction, and multiplication use `+`, `-`, and `*`, such
 as `print(6 * 7)`.
 Integer expressions are evaluated at compile time; overflow is rejected.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13
+
+- Added compile-time integer equality comparisons.
+
 ## 0.0.12
 
 - Added boolean literals and native boolean output.
