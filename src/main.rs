@@ -294,7 +294,21 @@ impl Parser {
             Ok(Output::Text(text))
         } else if let Kind::Bool(value) = self.tokens[self.current].kind {
             self.current += 1;
-            Ok(Output::Bool(value))
+            if matches!(
+                self.tokens[self.current].kind,
+                Kind::EqualEqual | Kind::BangEqual
+            ) {
+                let unequal = matches!(self.tokens[self.current].kind, Kind::BangEqual);
+                self.current += 1;
+                let token = &self.tokens[self.current];
+                let Kind::Bool(right) = token.kind else {
+                    return Err(error(token.at, "expected boolean after comparison"));
+                };
+                self.current += 1;
+                Ok(Output::Bool((value == right) != unequal))
+            } else {
+                Ok(Output::Bool(value))
+            }
         } else {
             let left = self.integer()?;
             if matches!(
@@ -583,6 +597,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(true) print(false) }").unwrap(),
             vec![Output::Bool(true), Output::Bool(false)]
+        );
+    }
+    #[test]
+    fn compares_booleans() {
+        assert_eq!(
+            parse("fn main() { print(true == false) print(true != false) }").unwrap(),
+            vec![Output::Bool(false), Output::Bool(true)]
         );
     }
     #[test]
