@@ -21,6 +21,8 @@ enum Kind {
     Equal,
     EqualEqual,
     Let,
+    If,
+    Else,
     Bool(bool),
     Name(String),
     Text(String),
@@ -116,6 +118,8 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "main" => Kind::Main,
                     "print" => Kind::Print,
                     "let" => Kind::Let,
+                    "if" => Kind::If,
+                    "else" => Kind::Else,
                     "true" => Kind::Bool(true),
                     "false" => Kind::Bool(false),
                     word => Kind::Name(word.into()),
@@ -230,6 +234,28 @@ impl Parser {
         }
     }
     fn statement(&mut self) -> Result<Option<Output>, String> {
+        if matches!(self.tokens[self.current].kind, Kind::If) {
+            self.current += 1;
+            let Output::Bool(condition) = self.value()? else {
+                return Err(error(
+                    self.tokens[self.current].at,
+                    "expected boolean condition",
+                ));
+            };
+            self.take(Kind::LBrace, "`{`")?;
+            let then_output = self.statement()?;
+            self.take(Kind::RBrace, "`}`")?;
+            let else_output = if matches!(self.tokens[self.current].kind, Kind::Else) {
+                self.current += 1;
+                self.take(Kind::LBrace, "`{`")?;
+                let output = self.statement()?;
+                self.take(Kind::RBrace, "`}`")?;
+                output
+            } else {
+                None
+            };
+            return Ok(if condition { then_output } else { else_output });
+        }
         if matches!(self.tokens[self.current].kind, Kind::Let) {
             self.current += 1;
             let token = &self.tokens[self.current];
@@ -433,6 +459,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(42 == 42) print(42 == 7) }").unwrap(),
             vec![Output::Bool(true), Output::Bool(false)]
+        );
+    }
+    #[test]
+    fn selects_a_boolean_branch() {
+        assert_eq!(
+            parse("fn main() { if false { print(1) } else { print(2) } }").unwrap(),
+            vec![Output::Number(2)]
         );
     }
     #[test]

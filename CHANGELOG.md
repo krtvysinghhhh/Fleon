@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.14
+
+- Added compile-time boolean `if` and `else` branch selection.
+
 ## 0.0.13
 
 - Added compile-time integer equality comparisons.
