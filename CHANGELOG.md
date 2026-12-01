@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Added checked integer division and divide-by-zero diagnostics.
+
 ## 0.0.10
 
 - Defined multiplication precedence over addition and subtraction.

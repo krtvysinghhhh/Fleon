@@ -17,6 +17,7 @@ enum Kind {
     Plus,
     Minus,
     Star,
+    Slash,
     Equal,
     Let,
     Name(String),
@@ -70,6 +71,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             b'*' => {
                 i += 1;
                 Kind::Star
+            }
+            b'/' => {
+                i += 1;
+                Kind::Slash
             }
             b'=' => {
                 i += 1;
@@ -168,12 +173,20 @@ impl Parser {
     }
     fn integer(&mut self) -> Result<i64, String> {
         let mut total = self.atom()?;
-        while matches!(self.tokens[self.current].kind, Kind::Star) {
+        while matches!(self.tokens[self.current].kind, Kind::Star | Kind::Slash) {
+            let divide = matches!(self.tokens[self.current].kind, Kind::Slash);
             self.current += 1;
             let at = self.tokens[self.current].at;
-            total = total
-                .checked_mul(self.atom()?)
-                .ok_or_else(|| error(at, "integer multiplication overflow"))?;
+            let value = self.atom()?;
+            total = if divide {
+                total
+                    .checked_div(value)
+                    .ok_or_else(|| error(at, "integer division overflow or division by zero"))?
+            } else {
+                total
+                    .checked_mul(value)
+                    .ok_or_else(|| error(at, "integer multiplication overflow"))?
+            };
         }
         while matches!(self.tokens[self.current].kind, Kind::Plus | Kind::Minus) {
             let minus = matches!(self.tokens[self.current].kind, Kind::Minus);
@@ -371,6 +384,21 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(2 + 3 * 4) }").unwrap(),
             vec![Output::Number(14)]
+        );
+    }
+    #[test]
+    fn divides_integers() {
+        assert_eq!(
+            parse("fn main() { print(84 / 2) }").unwrap(),
+            vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn rejects_zero_divisor() {
+        assert!(
+            parse("fn main() { print(1 / 0) }")
+                .unwrap_err()
+                .contains("division by zero")
         );
     }
     #[test]
