@@ -21,6 +21,8 @@ enum Kind {
     Equal,
     EqualEqual,
     BangEqual,
+    Less,
+    Greater,
     Let,
     If,
     Else,
@@ -98,6 +100,14 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 } else {
                     return Err(error(at, "expected `=` after `!`"));
                 }
+            }
+            b'<' => {
+                i += 1;
+                Kind::Less
+            }
+            b'>' => {
+                i += 1;
+                Kind::Greater
             }
             b'"' => {
                 i += 1;
@@ -237,11 +247,20 @@ impl Parser {
             let left = self.integer()?;
             if matches!(
                 self.tokens[self.current].kind,
-                Kind::EqualEqual | Kind::BangEqual
+                Kind::EqualEqual | Kind::BangEqual | Kind::Less | Kind::Greater
             ) {
                 let unequal = matches!(self.tokens[self.current].kind, Kind::BangEqual);
+                let less = matches!(self.tokens[self.current].kind, Kind::Less);
+                let greater = matches!(self.tokens[self.current].kind, Kind::Greater);
                 self.current += 1;
-                Ok(Output::Bool((left == self.integer()?) != unequal))
+                let right = self.integer()?;
+                Ok(Output::Bool(if less {
+                    left < right
+                } else if greater {
+                    left > right
+                } else {
+                    (left == right) != unequal
+                }))
             } else {
                 Ok(Output::Number(left))
             }
@@ -478,6 +497,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(42 != 7) }").unwrap(),
             vec![Output::Bool(true)]
+        );
+    }
+    #[test]
+    fn compares_integer_order() {
+        assert_eq!(
+            parse("fn main() { print(2 < 3) print(3 > 2) }").unwrap(),
+            vec![Output::Bool(true), Output::Bool(true)]
         );
     }
     #[test]

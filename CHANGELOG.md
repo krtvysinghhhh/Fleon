@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.17
+
+- Added integer less-than and greater-than comparisons.
+
 ## 0.0.16
 
 - Added compile-time integer inequality comparisons.
