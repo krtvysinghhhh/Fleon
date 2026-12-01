@@ -413,7 +413,7 @@ fn run() -> Result<(), String> {
         println!("fleonc {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if input == "--help" && args.next().is_none() {
+    if (input == "--help" || input == "-h") && args.next().is_none() {
         println!(
             "usage: fleonc <source.fl> [-o <program>]\n\nCompile a Fleon source file for native ARM64 macOS."
         );
