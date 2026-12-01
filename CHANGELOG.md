@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.21
+
+- Added `fleonc --help`.
+
 ## 0.0.20
 
 - Added `fleonc --version`.
