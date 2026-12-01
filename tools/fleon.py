@@ -23,6 +23,79 @@ def formatted(source):
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def package(manifest_path, action, compiler, locked=False):
+    root = manifest_path.parent.resolve()
+
+    def member(base, name):
+        if not isinstance(name, str) or Path(name).is_absolute():
+            raise ValueError("expected a relative package path")
+        path = base
+        for part in Path(name).parts:
+            path = path.parent if part == ".." else path / part
+            if not path.is_relative_to(root) or "target" in path.relative_to(root).parts:
+                raise ValueError(f"path outside package inputs: {name}")
+            if path.is_symlink():
+                raise ValueError(f"symlink in package path: {name}")
+        return path
+
+    manifest_path = member(root, manifest_path.name)
+    raw = manifest_path.read_bytes()
+    manifest = tomllib.loads(raw.decode())
+    project = manifest["package"]
+    name = project["name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
+        raise ValueError("invalid package name")
+    entry = member(root, project["entry"])
+    if entry.suffix != ".fl" or not entry.is_file():
+        raise ValueError("expected a .fl entry file")
+    dependencies = manifest.get("dependencies", {})
+    if not isinstance(dependencies, dict):
+        raise ValueError("expected a dependencies table")
+    for directory in dependencies.values():
+        if not member(root, directory).is_dir():
+            raise ValueError(f"missing dependency directory: {directory}")
+
+    with tempfile.TemporaryDirectory() as temp:
+        snapshot = Path(temp)
+        files = {manifest_path.relative_to(root).as_posix(): hashlib.sha256(raw).hexdigest()}
+        for source in root.rglob("*.fl"):
+            relative = source.relative_to(root)
+            if "target" in relative.parts:
+                continue
+            if source.resolve() != source or not source.is_file():
+                raise ValueError(f"expected regular package source: {relative}")
+            data = source.read_bytes()
+            for line in data.decode().split("\n"):
+                match = re.fullmatch(r'import \s*"([^"]+)"', line.strip())
+                if match:
+                    imported = member(source.parent, match[1])
+                    if imported.suffix != ".fl" or not imported.is_file():
+                        raise ValueError(f"missing package source: {match[1]}")
+            dest = snapshot / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            files[relative.as_posix()] = hashlib.sha256(data).hexdigest()
+        encoded = (json.dumps(files, sort_keys=True, indent=2) + "\n").encode()
+        lockfile = root / "Fleon.lock"
+        if lockfile.is_symlink():
+            raise ValueError("unexpected Fleon.lock symlink")
+        if action == "lock":
+            with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
+                tmp.write(encoded)
+            os.replace(tmp.name, lockfile)
+            return
+        if locked and lockfile.read_bytes() != encoded:
+            raise ValueError("package inputs differ from Fleon.lock")
+        target = root / "target"
+        if target.is_symlink():
+            raise ValueError("unexpected target symlink")
+        target.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target) as build_dir:
+            binary = Path(build_dir) / name
+            subprocess.run([compiler, snapshot / entry.relative_to(root), "-o", binary], check=True)
+            os.replace(binary, target / name)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--compiler", default=os.environ.get("FLEONC", "fleonc"))
@@ -73,31 +146,7 @@ def main():
         print(f"{len(cases) - failed}/{len(cases)} passed")
         return int(bool(failed))
     elif args.cmd in ("build", "lock"):
-        manifest = tomllib.loads(args.manifest.read_text())
-        project = manifest["package"]
-        root = args.manifest.parent
-        name = project["name"]
-        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", name):
-            raise ValueError("invalid package name")
-        files = [root / project["entry"], args.manifest]
-        files.extend(p for p in root.rglob("*.fl") if "target" not in p.relative_to(root).parts)
-        for directory in manifest.get("dependencies", {}).values():
-            dep = root / directory
-            if not dep.is_dir():
-                raise ValueError(f"missing dependency directory: {dep}")
-            files.extend(dep.rglob("*.fl"))
-        lock = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in sorted(files)}
-        encoded = json.dumps(lock, sort_keys=True, indent=2) + "\n"
-        lockfile = root / "Fleon.lock"
-        if args.cmd == "lock":
-            lockfile.write_text(encoded)
-            return 0
-        if args.locked and lockfile.read_text() != encoded:
-            raise ValueError("package inputs differ from Fleon.lock")
-        dest = root / "target" / name
-        dest.parent.mkdir(exist_ok=True)
-        subprocess.run([args.compiler, root / project["entry"], "-o", dest], check=True)
+        package(args.manifest, args.cmd, args.compiler, getattr(args, "locked", False))
     else:
         with tempfile.TemporaryDirectory() as temp:
             binaries = []
