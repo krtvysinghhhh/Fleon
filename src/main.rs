@@ -204,6 +204,10 @@ impl Parser {
     fn atom(&mut self) -> Result<i64, String> {
         let token = &self.tokens[self.current];
         match &token.kind {
+            Kind::Plus => {
+                self.current += 1;
+                self.atom()
+            }
             Kind::Minus => {
                 self.current += 1;
                 let at = self.tokens[self.current].at;
