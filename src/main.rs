@@ -622,7 +622,25 @@ impl Parser {
             self.take(Kind::LBrace, "`{`")?;
             let start = self.current;
             while !matches!(self.tokens[self.current].kind, Kind::RBrace | Kind::End) {
+                if matches!(self.tokens[self.current].kind, Kind::LBrace) {
+                    return Err(error(
+                        self.tokens[self.current].at,
+                        "function body must contain one return expression",
+                    ));
+                }
                 self.current += 1;
+            }
+            if !matches!(
+                self.tokens.get(start).map(|token| &token.kind),
+                Some(Kind::Return)
+            ) {
+                return Err(error(
+                    self.tokens[start].at,
+                    "expected `return` in function body",
+                ));
+            }
+            if matches!(self.tokens[self.current].kind, Kind::End) {
+                return Err(error(self.tokens[self.current].at, "expected `}`"));
             }
             let mut body = self.tokens[start..self.current]
                 .iter()
@@ -849,6 +867,19 @@ mod tests {
             parse("fn f(x: Bool) -> Int { return x } fn main() { print(f(true)) }")
                 .unwrap_err()
                 .contains("expected Int return value")
+        );
+    }
+    #[test]
+    fn rejects_malformed_function_bodies() {
+        assert!(
+            parse("fn f(x: Int) { x } fn main() {}")
+                .unwrap_err()
+                .contains("expected `return`")
+        );
+        assert!(
+            parse("fn f(x: Int) { return x")
+                .unwrap_err()
+                .contains("expected `}`")
         );
     }
     #[test]
