@@ -233,7 +233,16 @@ impl Parser {
             }
         }
     }
-    fn statement(&mut self) -> Result<Option<Output>, String> {
+    fn block(&mut self) -> Result<Vec<Output>, String> {
+        self.take(Kind::LBrace, "`{`")?;
+        let mut output = vec![];
+        while !matches!(self.tokens[self.current].kind, Kind::RBrace) {
+            output.extend(self.statement()?);
+        }
+        self.take(Kind::RBrace, "`}`")?;
+        Ok(output)
+    }
+    fn statement(&mut self) -> Result<Vec<Output>, String> {
         if matches!(self.tokens[self.current].kind, Kind::If) {
             self.current += 1;
             let Output::Bool(condition) = self.value()? else {
@@ -242,17 +251,13 @@ impl Parser {
                     "expected boolean condition",
                 ));
             };
-            self.take(Kind::LBrace, "`{`")?;
-            let then_output = self.statement()?;
-            self.take(Kind::RBrace, "`}`")?;
+            let then_output = self.block()?;
             let else_output = if matches!(self.tokens[self.current].kind, Kind::Else) {
                 self.current += 1;
-                self.take(Kind::LBrace, "`{`")?;
-                let output = self.statement()?;
-                self.take(Kind::RBrace, "`}`")?;
+                let output = self.block()?;
                 output
             } else {
-                None
+                vec![]
             };
             return Ok(if condition { then_output } else { else_output });
         }
@@ -270,27 +275,20 @@ impl Parser {
                 return Err(error(at, "local values must be integers"));
             };
             self.names.insert(name, value);
-            return Ok(None);
+            return Ok(vec![]);
         }
         self.take(Kind::Print, "`print`")?;
         self.take(Kind::LParen, "`(`")?;
         let output = self.value()?;
         self.take(Kind::RParen, "`)`")?;
-        Ok(Some(output))
+        Ok(vec![output])
     }
     fn program(&mut self) -> Result<Vec<Output>, String> {
         self.take(Kind::Fn, "`fn`")?;
         self.take(Kind::Main, "`main`")?;
         self.take(Kind::LParen, "`(`")?;
         self.take(Kind::RParen, "`)`")?;
-        self.take(Kind::LBrace, "`{`")?;
-        let mut output = vec![];
-        while !matches!(self.tokens[self.current].kind, Kind::RBrace) {
-            if let Some(value) = self.statement()? {
-                output.push(value);
-            }
-        }
-        self.take(Kind::RBrace, "`}`")?;
+        let output = self.block()?;
         self.take(Kind::End, "end of file")?;
         Ok(output)
     }
@@ -466,6 +464,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { if false { print(1) } else { print(2) } }").unwrap(),
             vec![Output::Number(2)]
+        );
+    }
+    #[test]
+    fn selects_a_multi_statement_branch() {
+        assert_eq!(
+            parse("fn main() { if true { print(1) print(2) } else { print(3) } }").unwrap(),
+            vec![Output::Number(1), Output::Number(2)]
         );
     }
     #[test]

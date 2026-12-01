@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.15
+
+- Added multi-statement and nested conditional blocks.
+
 ## 0.0.14
 
 - Added compile-time boolean `if` and `else` branch selection.

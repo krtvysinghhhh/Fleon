@@ -29,8 +29,9 @@ implicitly converted to integers or text.
 
 Integer equality uses `==` and evaluates to a boolean.
 
-`if` accepts a boolean condition and selects one single-statement block at
-compile time. An optional `else` block supplies the false branch.
+`if` accepts a boolean condition and selects a statement block at compile
+time. An optional `else` block supplies the false branch. Blocks may contain
+multiple statements or nested conditionals.
 
 Integer addition, subtraction, and multiplication use `+`, `-`, and `*`, such
 as `print(6 * 7)`.
