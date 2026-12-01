@@ -5,7 +5,7 @@
 Before `main`, declare functions with typed parameters and a return type:
 `fn double(value: Int) -> Int { return value * 2 }`. Supported types are
 `Int`, `Bool`, and `Text`. The default for omitted annotations is `Int`.
-Calls in value positions are evaluated at compile time. This initial subset
+Calls in value and integer-expression positions are evaluated at compile time. This initial subset
 supports a single return expression and positional arguments; recursive calls,
 multi-statement function bodies, and modules are not supported.
 Duplicate function or parameter names, unknown calls, and wrong argument counts

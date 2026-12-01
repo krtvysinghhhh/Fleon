@@ -288,8 +288,16 @@ impl Parser {
                 Ok(*number)
             }
             Kind::Name(name) => {
+                let at = token.at;
+                let name = name.clone();
                 self.current += 1;
-                match self.names.get(name) {
+                if matches!(self.tokens[self.current].kind, Kind::LParen) {
+                    let Output::Number(value) = self.call(at, name)? else {
+                        return Err(error(at, "expected integer"));
+                    };
+                    return Ok(value);
+                }
+                match self.names.get(&name) {
                     Some(Output::Number(value)) => Ok(*value),
                     Some(_) => Err(error(token.at, "expected integer")),
                     None => Err(error(token.at, &format!("unknown name `{name}`"))),
@@ -299,7 +307,10 @@ impl Parser {
         }
     }
     fn integer(&mut self) -> Result<i64, String> {
-        let mut total = self.atom()?;
+        let value = self.atom()?;
+        self.integer_from(value)
+    }
+    fn integer_from(&mut self, mut total: i64) -> Result<i64, String> {
         while matches!(self.tokens[self.current].kind, Kind::Star | Kind::Slash) {
             let divide = matches!(self.tokens[self.current].kind, Kind::Slash);
             self.current += 1;
@@ -329,6 +340,72 @@ impl Parser {
         }
         Ok(total)
     }
+    fn call(&mut self, at: usize, name: String) -> Result<Output, String> {
+        self.take(Kind::LParen, "`(`")?;
+        let mut args = vec![];
+        while !matches!(self.tokens[self.current].kind, Kind::RParen | Kind::End) {
+            args.push(self.value()?);
+            if !matches!(self.tokens[self.current].kind, Kind::RParen) {
+                self.take(Kind::Comma, "`,`")?;
+                if matches!(self.tokens[self.current].kind, Kind::RParen) {
+                    return Err(error(
+                        self.tokens[self.current].at,
+                        "expected argument after `,`",
+                    ));
+                }
+            }
+        }
+        self.take(Kind::RParen, "`)`")?;
+        let function = self
+            .functions
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| error(at, &format!("unknown function `{name}`")))?;
+        if args.len() != function.params.len() {
+            return Err(error(at, "wrong number of arguments"));
+        }
+        for ((_, expected), actual) in function.params.iter().zip(&args) {
+            if Type::of(actual) != *expected {
+                return Err(error(
+                    at,
+                    &format!("expected {} argument", expected.label()),
+                ));
+            }
+        }
+        let mut call = Parser {
+            tokens: function.body,
+            current: 0,
+            names: function
+                .params
+                .into_iter()
+                .map(|(name, _)| name)
+                .zip(args)
+                .collect(),
+            functions: self.functions.clone(),
+        };
+        call.take(Kind::Return, "`return`")?;
+        let value = if function.returns == Type::Int {
+            if matches!(
+                call.tokens[call.current].kind,
+                Kind::Bool(_) | Kind::Text(_)
+            ) || matches!(&call.tokens[call.current].kind, Kind::Name(name) if !matches!(call.names.get(name), Some(Output::Number(_))))
+            {
+                call.value()?
+            } else {
+                Output::Number(call.integer()?)
+            }
+        } else {
+            call.value()?
+        };
+        if Type::of(&value) != function.returns {
+            return Err(error(
+                at,
+                &format!("expected {} return value", function.returns.label()),
+            ));
+        }
+        call.take(Kind::End, "end of function")?;
+        Ok(value)
+    }
     fn value(&mut self) -> Result<Output, String> {
         if matches!(self.tokens[self.current].kind, Kind::Bang) {
             self.current += 1;
@@ -345,70 +422,10 @@ impl Parser {
             let name = name.clone();
             self.current += 1;
             if matches!(self.tokens[self.current].kind, Kind::LParen) {
-                self.current += 1;
-                let mut args = vec![];
-                while !matches!(self.tokens[self.current].kind, Kind::RParen | Kind::End) {
-                    args.push(self.value()?);
-                    if !matches!(self.tokens[self.current].kind, Kind::RParen) {
-                        self.take(Kind::Comma, "`,`")?;
-                        if matches!(self.tokens[self.current].kind, Kind::RParen) {
-                            return Err(error(
-                                self.tokens[self.current].at,
-                                "expected argument after `,`",
-                            ));
-                        }
-                    }
-                }
-                self.take(Kind::RParen, "`)`")?;
-                let function = self
-                    .functions
-                    .get(&name)
-                    .cloned()
-                    .ok_or_else(|| error(at, &format!("unknown function `{name}`")))?;
-                if args.len() != function.params.len() {
-                    return Err(error(at, "wrong number of arguments"));
-                }
-                for ((_, expected), actual) in function.params.iter().zip(&args) {
-                    if Type::of(actual) != *expected {
-                        return Err(error(
-                            at,
-                            &format!("expected {} argument", expected.label()),
-                        ));
-                    }
-                }
-                let mut call = Parser {
-                    tokens: function.body,
-                    current: 0,
-                    names: function
-                        .params
-                        .into_iter()
-                        .map(|(name, _)| name)
-                        .zip(args)
-                        .collect(),
-                    functions: self.functions.clone(),
+                return match self.call(at, name)? {
+                    Output::Number(value) => Ok(Output::Number(self.integer_from(value)?)),
+                    value => Ok(value),
                 };
-                call.take(Kind::Return, "`return`")?;
-                let value = if function.returns == Type::Int {
-                    if matches!(
-                        call.tokens[call.current].kind,
-                        Kind::Bool(_) | Kind::Text(_)
-                    ) || matches!(&call.tokens[call.current].kind, Kind::Name(name) if !matches!(call.names.get(name), Some(Output::Number(_))))
-                    {
-                        call.value()?
-                    } else {
-                        Output::Number(call.integer()?)
-                    }
-                } else {
-                    call.value()?
-                };
-                if Type::of(&value) != function.returns {
-                    return Err(error(
-                        at,
-                        &format!("expected {} return value", function.returns.label()),
-                    ));
-                }
-                call.take(Kind::End, "end of function")?;
-                return Ok(value);
             }
             let value = self
                 .names
@@ -838,6 +855,14 @@ mod tests {
     fn calls_integer_function() {
         assert_eq!(
             parse("fn double(value) { return value * 2 } fn main() { print(double(21)) }").unwrap(),
+            vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn uses_function_calls_in_integer_expressions() {
+        assert_eq!(
+            parse("fn double(value) { return value * 2 } fn main() { print(double(20) + 2) }")
+                .unwrap(),
             vec![Output::Number(42)]
         );
     }
