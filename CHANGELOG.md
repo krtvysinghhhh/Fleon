@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.22
+
+- Reject command-line source paths without the `.fl` extension.
+
 ## 0.0.21
 
 - Added `fleonc --help`.

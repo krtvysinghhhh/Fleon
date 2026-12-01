@@ -429,6 +429,13 @@ fn run() -> Result<(), String> {
     if args.next().is_some() {
         return Err("usage: fleonc <source.fl> [-o <program>]".into());
     }
+    if Path::new(&input)
+        .extension()
+        .and_then(|value| value.to_str())
+        != Some("fl")
+    {
+        return Err("source file must use the `.fl` extension".into());
+    }
     compile(Path::new(&input), Path::new(&output))
 }
 fn main() -> ExitCode {
