@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.7
+
+- Added checked integer subtraction.
+
 ## 0.0.6
 
 - Added immutable compile-time integer bindings using `let`.

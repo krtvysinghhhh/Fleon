@@ -15,6 +15,7 @@ enum Kind {
     LBrace,
     RBrace,
     Plus,
+    Minus,
     Equal,
     Let,
     Name(String),
@@ -60,6 +61,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             b'+' => {
                 i += 1;
                 Kind::Plus
+            }
+            b'-' => {
+                i += 1;
+                Kind::Minus
             }
             b'=' => {
                 i += 1;
@@ -143,15 +148,22 @@ impl Parser {
             Kind::Number(number) => {
                 self.current += 1;
                 let mut total = *number;
-                while matches!(self.tokens[self.current].kind, Kind::Plus) {
+                while matches!(self.tokens[self.current].kind, Kind::Plus | Kind::Minus) {
+                    let subtract = matches!(self.tokens[self.current].kind, Kind::Minus);
                     self.current += 1;
                     let token = &self.tokens[self.current];
                     let Kind::Number(value) = token.kind else {
                         return Err(error(token.at, "expected integer after `+`"));
                     };
-                    total = total
-                        .checked_add(value)
-                        .ok_or_else(|| error(token.at, "integer addition overflow"))?;
+                    total = if subtract {
+                        total
+                            .checked_sub(value)
+                            .ok_or_else(|| error(token.at, "integer subtraction overflow"))?
+                    } else {
+                        total
+                            .checked_add(value)
+                            .ok_or_else(|| error(token.at, "integer addition overflow"))?
+                    };
                     self.current += 1;
                 }
                 Ok(Output::Number(total))
@@ -312,6 +324,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(40 + 2) }").unwrap(),
             vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn subtracts_integers() {
+        assert_eq!(
+            parse("fn main() { print(42 - 2) }").unwrap(),
+            vec![Output::Number(40)]
         );
     }
     #[test]
