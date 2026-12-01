@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.20
+
+- Added `fleonc --version`.
+
 ## 0.0.19
 
 - Added boolean negation with `!`.
