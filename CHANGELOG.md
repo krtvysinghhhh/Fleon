@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.10
+
+- Defined multiplication precedence over addition and subtraction.
+- Added parenthesized precedence regression coverage.
+
 ## 0.0.9
 
 - Added grouped integer expressions.

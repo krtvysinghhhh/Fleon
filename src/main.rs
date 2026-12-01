@@ -143,59 +143,59 @@ impl Parser {
         self.current += 1;
         Ok(())
     }
-    fn value(&mut self) -> Result<Output, String> {
+    fn atom(&mut self) -> Result<i64, String> {
         let token = &self.tokens[self.current];
         match &token.kind {
             Kind::LParen => {
                 self.current += 1;
-                let output = self.value()?;
+                let output = self.integer()?;
                 self.take(Kind::RParen, "`)`")?;
                 Ok(output)
             }
-            Kind::Text(text) => {
-                self.current += 1;
-                Ok(Output::Text(text.clone()))
-            }
             Kind::Number(number) => {
                 self.current += 1;
-                let mut total = *number;
-                while matches!(
-                    self.tokens[self.current].kind,
-                    Kind::Plus | Kind::Minus | Kind::Star
-                ) {
-                    let multiply = matches!(self.tokens[self.current].kind, Kind::Star);
-                    let subtract = matches!(self.tokens[self.current].kind, Kind::Minus);
-                    self.current += 1;
-                    let token = &self.tokens[self.current];
-                    let Kind::Number(value) = token.kind else {
-                        return Err(error(token.at, "expected integer after `+`"));
-                    };
-                    total = if multiply {
-                        total
-                            .checked_mul(value)
-                            .ok_or_else(|| error(token.at, "integer multiplication overflow"))?
-                    } else if subtract {
-                        total
-                            .checked_sub(value)
-                            .ok_or_else(|| error(token.at, "integer subtraction overflow"))?
-                    } else {
-                        total
-                            .checked_add(value)
-                            .ok_or_else(|| error(token.at, "integer addition overflow"))?
-                    };
-                    self.current += 1;
-                }
-                Ok(Output::Number(total))
+                Ok(*number)
             }
             Kind::Name(name) => {
                 self.current += 1;
                 self.names
                     .get(name)
                     .copied()
-                    .map(Output::Number)
                     .ok_or_else(|| error(token.at, &format!("unknown name `{name}`")))
             }
-            _ => Err(error(token.at, "expected text or integer in print")),
+            _ => Err(error(token.at, "expected integer")),
+        }
+    }
+    fn integer(&mut self) -> Result<i64, String> {
+        let mut total = self.atom()?;
+        while matches!(self.tokens[self.current].kind, Kind::Star) {
+            self.current += 1;
+            let at = self.tokens[self.current].at;
+            total = total
+                .checked_mul(self.atom()?)
+                .ok_or_else(|| error(at, "integer multiplication overflow"))?;
+        }
+        while matches!(self.tokens[self.current].kind, Kind::Plus | Kind::Minus) {
+            let minus = matches!(self.tokens[self.current].kind, Kind::Minus);
+            self.current += 1;
+            let at = self.tokens[self.current].at;
+            let value = self.integer()?;
+            total = if minus {
+                total.checked_sub(value)
+            } else {
+                total.checked_add(value)
+            }
+            .ok_or_else(|| error(at, "integer overflow"))?;
+        }
+        Ok(total)
+    }
+    fn value(&mut self) -> Result<Output, String> {
+        if let Kind::Text(text) = &self.tokens[self.current].kind {
+            let text = text.clone();
+            self.current += 1;
+            Ok(Output::Text(text))
+        } else {
+            Ok(Output::Number(self.integer()?))
         }
     }
     fn statement(&mut self) -> Result<Option<Output>, String> {
@@ -328,7 +328,7 @@ mod tests {
     fn expects_a_text_literal() {
         assert_eq!(
             parse("fn main() { print() }").unwrap_err(),
-            "at byte 18: expected text or integer in print"
+            "at byte 18: expected integer"
         );
     }
     #[test]
@@ -364,6 +364,20 @@ mod tests {
         assert_eq!(
             parse("fn main() { print((40 + 2)) }").unwrap(),
             vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn multiplication_has_precedence() {
+        assert_eq!(
+            parse("fn main() { print(2 + 3 * 4) }").unwrap(),
+            vec![Output::Number(14)]
+        );
+    }
+    #[test]
+    fn parentheses_override_precedence() {
+        assert_eq!(
+            parse("fn main() { print((2 + 3) * 4) }").unwrap(),
+            vec![Output::Number(20)]
         );
     }
     #[test]
