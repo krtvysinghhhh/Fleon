@@ -1,5 +1,12 @@
 # Fleon Language Specification
 
+## Experimental functions
+
+Before `main`, declare `fn name(parameter) { return integer_expression }`.
+Calls in value positions are evaluated at compile time. This initial subset
+supports integer return expressions and positional arguments; type annotations,
+recursive calls, multi-statement function bodies, and modules are not supported.
+
 This document defines the supported Fleon language in v0.0.2. Any feature not
 defined here is unsupported; the compiler must reject it rather than guessing.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added a limited compile-time integer function declaration and call form.
+
 ## 0.0.25
 
 - Added checked unary negation for integer literals and expressions.

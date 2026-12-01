@@ -5,15 +5,17 @@ use std::{
     process::{Command, ExitCode},
 };
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Kind {
     Fn,
     Main,
+    Return,
     Print,
     LParen,
     RParen,
     LBrace,
     RBrace,
+    Comma,
     Plus,
     Minus,
     Star,
@@ -35,6 +37,7 @@ enum Kind {
     Number(i64),
     End,
 }
+#[derive(Clone)]
 struct Token {
     kind: Kind,
     at: usize,
@@ -72,6 +75,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             b'{' => {
                 i += 1;
                 Kind::LBrace
+            }
+            b',' => {
+                i += 1;
+                Kind::Comma
             }
             b'}' => {
                 i += 1;
@@ -158,6 +165,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "main" => Kind::Main,
                     "print" => Kind::Print,
                     "let" => Kind::Let,
+                    "return" => Kind::Return,
                     "if" => Kind::If,
                     "else" => Kind::Else,
                     "true" => Kind::Bool(true),
@@ -191,6 +199,7 @@ struct Parser {
     tokens: Vec<Token>,
     current: usize,
     names: HashMap<String, Output>,
+    functions: HashMap<String, (Vec<String>, Vec<Token>)>,
 }
 impl Parser {
     fn take(&mut self, expected: Kind, name: &str) -> Result<(), String> {
@@ -282,6 +291,35 @@ impl Parser {
             let at = self.tokens[self.current].at;
             let name = name.clone();
             self.current += 1;
+            if matches!(self.tokens[self.current].kind, Kind::LParen) {
+                self.current += 1;
+                let mut args = vec![];
+                while !matches!(self.tokens[self.current].kind, Kind::RParen) {
+                    args.push(self.value()?);
+                    if !matches!(self.tokens[self.current].kind, Kind::RParen) {
+                        self.take(Kind::Comma, "`,`")?;
+                    }
+                }
+                self.take(Kind::RParen, "`)`")?;
+                let (params, body) = self
+                    .functions
+                    .get(&name)
+                    .cloned()
+                    .ok_or_else(|| error(at, &format!("unknown function `{name}`")))?;
+                if args.len() != params.len() {
+                    return Err(error(at, "wrong number of arguments"));
+                }
+                let mut call = Parser {
+                    tokens: body,
+                    current: 0,
+                    names: params.into_iter().zip(args).collect(),
+                    functions: self.functions.clone(),
+                };
+                call.take(Kind::Return, "`return`")?;
+                let value = call.integer()?;
+                call.take(Kind::End, "end of function")?;
+                return Ok(Output::Number(value));
+            }
             let value = self
                 .names
                 .get(&name)
@@ -447,6 +485,55 @@ impl Parser {
         Ok(vec![output])
     }
     fn program(&mut self) -> Result<Vec<Output>, String> {
+        while matches!(self.tokens[self.current].kind, Kind::Fn)
+            && !matches!(self.tokens[self.current + 1].kind, Kind::Main)
+        {
+            self.current += 1;
+            let Kind::Name(name) = &self.tokens[self.current].kind else {
+                return Err(error(
+                    self.tokens[self.current].at,
+                    "expected function name",
+                ));
+            };
+            let name = name.clone();
+            self.current += 1;
+            self.take(Kind::LParen, "`(`")?;
+            let mut params = vec![];
+            while !matches!(self.tokens[self.current].kind, Kind::RParen) {
+                let Kind::Name(param) = &self.tokens[self.current].kind else {
+                    return Err(error(
+                        self.tokens[self.current].at,
+                        "expected parameter name",
+                    ));
+                };
+                params.push(param.clone());
+                self.current += 1;
+                if !matches!(self.tokens[self.current].kind, Kind::RParen) {
+                    self.take(Kind::Comma, "`,`")?;
+                }
+            }
+            self.take(Kind::RParen, "`)`")?;
+            self.take(Kind::LBrace, "`{`")?;
+            let start = self.current;
+            while !matches!(self.tokens[self.current].kind, Kind::RBrace | Kind::End) {
+                self.current += 1;
+            }
+            let mut body = self.tokens[start..self.current]
+                .iter()
+                .map(|t| Token {
+                    kind: t.kind.clone(),
+                    at: t.at,
+                })
+                .collect::<Vec<_>>();
+            body.push(Token {
+                kind: Kind::End,
+                at: self.tokens[self.current].at,
+            });
+            self.take(Kind::RBrace, "`}`")?;
+            if self.functions.insert(name, (params, body)).is_some() {
+                return Err(error(self.tokens[self.current].at, "duplicate function"));
+            }
+        }
         self.take(Kind::Fn, "`fn`")?;
         self.take(Kind::Main, "`main`")?;
         self.take(Kind::LParen, "`(`")?;
@@ -467,6 +554,7 @@ fn parse(source: &str) -> Result<Vec<Output>, String> {
         tokens: lex(source)?,
         current: 0,
         names: HashMap::new(),
+        functions: HashMap::new(),
     }
     .program()
 }
@@ -597,6 +685,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(42 - 2) }").unwrap(),
             vec![Output::Number(40)]
+        );
+    }
+    #[test]
+    fn calls_integer_function() {
+        assert_eq!(
+            parse("fn double(value) { return value * 2 } fn main() { print(double(21)) }").unwrap(),
+            vec![Output::Number(42)]
         );
     }
     #[test]
