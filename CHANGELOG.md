@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.3
+
+- Replaced the syntax pattern matcher with a lexer and parser.
+- Added tested byte-positioned diagnostics for malformed source.
+
 ## 0.0.2
 
 - Defined the complete supported language subset in `LANGUAGE.md`.

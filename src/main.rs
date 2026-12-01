@@ -4,31 +4,142 @@ use std::{
     process::{Command, ExitCode},
 };
 
-fn usage() -> &'static str {
-    "usage: fleonc <source.fl> [-o <program>]"
+#[derive(Debug, PartialEq)]
+enum Kind {
+    Fn,
+    Main,
+    Print,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Text(String),
+    End,
+}
+struct Token {
+    kind: Kind,
+    at: usize,
+}
+fn error(at: usize, message: &str) -> String {
+    format!("at byte {at}: {message}")
 }
 
-fn parse(source: &str) -> Result<String, String> {
-    let body = source
-        .trim()
-        .strip_prefix("fn main() {")
-        .and_then(|s| s.strip_suffix('}'))
-        .ok_or_else(|| "expected `fn main() { ... }`".to_owned())?
-        .trim();
-    let text = body
-        .strip_prefix("print(\"")
-        .and_then(|s| s.strip_suffix("\")"))
-        .ok_or_else(|| "v0.0.1 supports exactly `print(\"text\")` inside main".to_owned())?;
-    if text.contains(['\n', '\r', '"', '\\']) {
-        return Err("print text cannot contain quotes, backslashes, or newlines".into());
+fn lex(source: &str) -> Result<Vec<Token>, String> {
+    let bytes = source.as_bytes();
+    let mut tokens = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let at = i;
+        let kind = match bytes[i] {
+            b'(' => {
+                i += 1;
+                Kind::LParen
+            }
+            b')' => {
+                i += 1;
+                Kind::RParen
+            }
+            b'{' => {
+                i += 1;
+                Kind::LBrace
+            }
+            b'}' => {
+                i += 1;
+                Kind::RBrace
+            }
+            b'"' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if matches!(bytes[i], b'\\' | b'\n' | b'\r') {
+                        return Err(error(
+                            i,
+                            "text cannot contain quotes, backslashes, or newlines",
+                        ));
+                    }
+                    i += 1;
+                }
+                if i == bytes.len() {
+                    return Err(error(at, "unterminated text literal"));
+                }
+                let text = source[start..i].to_owned();
+                i += 1;
+                Kind::Text(text)
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                match &source[at..i] {
+                    "fn" => Kind::Fn,
+                    "main" => Kind::Main,
+                    "print" => Kind::Print,
+                    word => return Err(error(at, &format!("unsupported word `{word}`"))),
+                }
+            }
+            _ => return Err(error(at, "unexpected character")),
+        };
+        tokens.push(Token { kind, at });
     }
-    Ok(text.to_owned())
+    tokens.push(Token {
+        kind: Kind::End,
+        at: source.len(),
+    });
+    Ok(tokens)
 }
 
+struct Parser {
+    tokens: Vec<Token>,
+    current: usize,
+}
+impl Parser {
+    fn take(&mut self, expected: Kind, name: &str) -> Result<(), String> {
+        let token = &self.tokens[self.current];
+        if std::mem::discriminant(&token.kind) != std::mem::discriminant(&expected) {
+            return Err(error(token.at, &format!("expected {name}")));
+        }
+        self.current += 1;
+        Ok(())
+    }
+    fn text(&mut self) -> Result<String, String> {
+        let token = &self.tokens[self.current];
+        if let Kind::Text(text) = &token.kind {
+            self.current += 1;
+            Ok(text.clone())
+        } else {
+            Err(error(token.at, "expected text in print"))
+        }
+    }
+    fn program(&mut self) -> Result<String, String> {
+        self.take(Kind::Fn, "`fn`")?;
+        self.take(Kind::Main, "`main`")?;
+        self.take(Kind::LParen, "`(`")?;
+        self.take(Kind::RParen, "`)`")?;
+        self.take(Kind::LBrace, "`{`")?;
+        self.take(Kind::Print, "`print`")?;
+        self.take(Kind::LParen, "`(`")?;
+        let text = self.text()?;
+        self.take(Kind::RParen, "`)`")?;
+        self.take(Kind::RBrace, "`}`")?;
+        self.take(Kind::End, "end of file")?;
+        Ok(text)
+    }
+}
+fn parse(source: &str) -> Result<String, String> {
+    Parser {
+        tokens: lex(source)?,
+        current: 0,
+    }
+    .program()
+}
 fn c_source(text: &str) -> String {
-    format!("#include <stdio.h>\nint main(void) {{ puts(\"{text}\"); return 0; }}\n")
+    format!("#include <stdio.h>\nint main(void) {{ puts(\"{text}\"); }}\n")
 }
-
 fn compile(input: &Path, output: &Path) -> Result<(), String> {
     let text = parse(
         &fs::read_to_string(input).map_err(|e| format!("cannot read {}: {e}", input.display()))?,
@@ -48,23 +159,23 @@ fn compile(input: &Path, output: &Path) -> Result<(), String> {
         .then_some(())
         .ok_or_else(|| "clang could not produce an executable".into())
 }
-
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
-    let input = args.next().ok_or_else(|| usage().to_owned())?;
+    let input = args
+        .next()
+        .ok_or_else(|| "usage: fleonc <source.fl> [-o <program>]".to_owned())?;
     let output = match args.next() {
         Some(flag) if flag == "-o" => args
             .next()
             .ok_or_else(|| "missing path after -o".to_owned())?,
-        Some(_) => return Err(usage().into()),
+        Some(_) => return Err("usage: fleonc <source.fl> [-o <program>]".into()),
         None => Path::new(&input).with_extension("").into_os_string(),
     };
     if args.next().is_some() {
-        return Err(usage().into());
+        return Err("usage: fleonc <source.fl> [-o <program>]".into());
     }
     compile(Path::new(&input), Path::new(&output))
 }
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -79,15 +190,28 @@ fn main() -> ExitCode {
 mod tests {
     use super::parse;
     #[test]
-    fn parses_a_program() {
-        assert_eq!(parse("fn main() { print(\"hi\") }").unwrap(), "hi");
+    fn accepts_whitespace() {
+        assert_eq!(parse(" fn main ( ) { print ( \"hi\" ) } ").unwrap(), "hi");
     }
     #[test]
-    fn rejects_unsupported_syntax() {
-        assert!(parse("let x = 1").is_err());
+    fn locates_unexpected_words() {
+        assert_eq!(
+            parse("fn main() { hello(\"x\") }").unwrap_err(),
+            "at byte 12: unsupported word `hello`"
+        );
     }
     #[test]
-    fn rejects_unsafe_string_content() {
-        assert!(parse("fn main() { print(\"a\\\\b\") }").is_err());
+    fn expects_a_text_literal() {
+        assert_eq!(
+            parse("fn main() { print() }").unwrap_err(),
+            "at byte 18: expected text in print"
+        );
+    }
+    #[test]
+    fn rejects_an_unterminated_literal() {
+        assert_eq!(
+            parse("fn main() { print(\"x) }").unwrap_err(),
+            "at byte 18: unterminated text literal"
+        );
     }
 }
