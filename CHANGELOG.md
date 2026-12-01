@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.2
+
+- Defined the complete supported language subset in `LANGUAGE.md`.
+- Defined the user-facing compiler diagnostic contract in `DIAGNOSTICS.md`.
+- Recorded the native target and compatibility boundary without adding
+  unsupported syntax.
+
 ## 0.0.1
 
 - Added `fleonc`, a command-line compiler for the initial Fleon source subset.

@@ -1,0 +1,48 @@
+# Fleon Language Specification
+
+This document defines the supported Fleon language in v0.0.2. Any feature not
+defined here is unsupported; the compiler must reject it rather than guessing.
+
+## Source files
+
+Fleon source files use the `.fl` extension and UTF-8 text. A program contains
+one entry-point function:
+
+```fleon
+fn main() {
+  print("Hello from Fleon")
+}
+```
+
+Whitespace outside a string is insignificant. The opening `fn main() {` and
+the final `}` may be separated by whitespace. The function body currently
+contains exactly one call to `print`.
+
+## Values
+
+The sole supported value is a text literal written between double quotes. Text
+literals may not contain a double quote, a backslash, a line feed, or a
+carriage return. Escape sequences are not supported yet.
+
+## Output
+
+`print("text")` writes the text followed by one line feed. Output is
+deterministic.
+
+## Rejected input
+
+Variables, numbers, expressions, comments, additional functions, additional
+statements, imports, unsafe operations, and implicit conversions are not part
+of v0.0.2. The compiler rejects them instead of silently changing meaning.
+
+## Native target
+
+The v0.0.2 compiler targets Apple Silicon macOS. It asks Apple Clang to create
+an optimized ARM64 Mach-O executable. The generated executable does not need a
+Fleon runtime.
+
+## Stability promise
+
+This document is the complete v0.0.2 contract. Later versions may add syntax,
+but they will not change the documented meaning of a valid v0.0.2 program
+without a major-version migration process.
