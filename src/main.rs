@@ -146,6 +146,12 @@ impl Parser {
     fn value(&mut self) -> Result<Output, String> {
         let token = &self.tokens[self.current];
         match &token.kind {
+            Kind::LParen => {
+                self.current += 1;
+                let output = self.value()?;
+                self.take(Kind::RParen, "`)`")?;
+                Ok(output)
+            }
             Kind::Text(text) => {
                 self.current += 1;
                 Ok(Output::Text(text.clone()))
@@ -350,6 +356,13 @@ mod tests {
     fn multiplies_integers() {
         assert_eq!(
             parse("fn main() { print(6 * 7) }").unwrap(),
+            vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn groups_integers() {
+        assert_eq!(
+            parse("fn main() { print((40 + 2)) }").unwrap(),
             vec![Output::Number(42)]
         );
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.9
+
+- Added grouped integer expressions.
+
 ## 0.0.8
 
 - Added checked integer multiplication.
