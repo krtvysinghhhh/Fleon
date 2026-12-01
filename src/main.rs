@@ -16,6 +16,7 @@ enum Kind {
     RBrace,
     Plus,
     Minus,
+    Star,
     Equal,
     Let,
     Name(String),
@@ -65,6 +66,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             b'-' => {
                 i += 1;
                 Kind::Minus
+            }
+            b'*' => {
+                i += 1;
+                Kind::Star
             }
             b'=' => {
                 i += 1;
@@ -148,14 +153,22 @@ impl Parser {
             Kind::Number(number) => {
                 self.current += 1;
                 let mut total = *number;
-                while matches!(self.tokens[self.current].kind, Kind::Plus | Kind::Minus) {
+                while matches!(
+                    self.tokens[self.current].kind,
+                    Kind::Plus | Kind::Minus | Kind::Star
+                ) {
+                    let multiply = matches!(self.tokens[self.current].kind, Kind::Star);
                     let subtract = matches!(self.tokens[self.current].kind, Kind::Minus);
                     self.current += 1;
                     let token = &self.tokens[self.current];
                     let Kind::Number(value) = token.kind else {
                         return Err(error(token.at, "expected integer after `+`"));
                     };
-                    total = if subtract {
+                    total = if multiply {
+                        total
+                            .checked_mul(value)
+                            .ok_or_else(|| error(token.at, "integer multiplication overflow"))?
+                    } else if subtract {
                         total
                             .checked_sub(value)
                             .ok_or_else(|| error(token.at, "integer subtraction overflow"))?
@@ -331,6 +344,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(42 - 2) }").unwrap(),
             vec![Output::Number(40)]
+        );
+    }
+    #[test]
+    fn multiplies_integers() {
+        assert_eq!(
+            parse("fn main() { print(6 * 7) }").unwrap(),
+            vec![Output::Number(42)]
         );
     }
     #[test]

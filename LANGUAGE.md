@@ -24,7 +24,8 @@ Supported values are text literals and signed 64-bit integer literals. Text
 literals may not contain a double quote, a backslash, a line feed, or a
 carriage return. Escape sequences are not supported yet.
 
-Integer addition and subtraction use `+` and `-`, such as `print(40 - 2)`.
+Integer addition, subtraction, and multiplication use `+`, `-`, and `*`, such
+as `print(6 * 7)`.
 Integer expressions are evaluated at compile time; overflow is rejected.
 
 ## Output

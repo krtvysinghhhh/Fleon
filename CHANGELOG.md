@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+
+- Added checked integer multiplication.
+
 ## 0.0.7
 
 - Added checked integer subtraction.
