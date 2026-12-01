@@ -365,6 +365,12 @@ impl Parser {
             };
             let name = name.clone();
             self.current += 1;
+            if self.names.contains_key(&name) {
+                return Err(error(
+                    token.at,
+                    &format!("name `{name}` is already defined"),
+                ));
+            }
             self.take(Kind::Equal, "`=`")?;
             let value = self.value()?;
             self.names.insert(name, value);
@@ -654,6 +660,14 @@ mod tests {
         assert_eq!(
             parse("fn main() { let answer = 40 + 2 print(answer) }").unwrap(),
             vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn rejects_redefined_bindings() {
+        assert!(
+            parse("fn main() { let value = 1 let value = 2 }")
+                .unwrap_err()
+                .contains("already defined")
         );
     }
 }
