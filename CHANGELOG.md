@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.16
+
+- Added compile-time integer inequality comparisons.
+
 ## 0.0.15
 
 - Added multi-statement and nested conditional blocks.

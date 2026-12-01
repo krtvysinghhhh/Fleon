@@ -20,6 +20,7 @@ enum Kind {
     Slash,
     Equal,
     EqualEqual,
+    BangEqual,
     Let,
     If,
     Else,
@@ -87,6 +88,15 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     Kind::EqualEqual
                 } else {
                     Kind::Equal
+                }
+            }
+            b'!' => {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'=' {
+                    i += 1;
+                    Kind::BangEqual
+                } else {
+                    return Err(error(at, "expected `=` after `!`"));
                 }
             }
             b'"' => {
@@ -225,9 +235,13 @@ impl Parser {
             Ok(Output::Bool(value))
         } else {
             let left = self.integer()?;
-            if matches!(self.tokens[self.current].kind, Kind::EqualEqual) {
+            if matches!(
+                self.tokens[self.current].kind,
+                Kind::EqualEqual | Kind::BangEqual
+            ) {
+                let unequal = matches!(self.tokens[self.current].kind, Kind::BangEqual);
                 self.current += 1;
-                Ok(Output::Bool(left == self.integer()?))
+                Ok(Output::Bool((left == self.integer()?) != unequal))
             } else {
                 Ok(Output::Number(left))
             }
@@ -457,6 +471,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(42 == 42) print(42 == 7) }").unwrap(),
             vec![Output::Bool(true), Output::Bool(false)]
+        );
+    }
+    #[test]
+    fn compares_integers_for_inequality() {
+        assert_eq!(
+            parse("fn main() { print(42 != 7) }").unwrap(),
+            vec![Output::Bool(true)]
         );
     }
     #[test]
