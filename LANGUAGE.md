@@ -6,8 +6,11 @@ Before `main`, declare functions with typed parameters and a return type:
 `fn double(value: Int) -> Int { return value * 2 }`. Supported types are
 `Int`, `Bool`, and `Text`. The default for omitted annotations is `Int`.
 Calls in value and integer-expression positions are evaluated at compile time. This initial subset
-supports a single return expression and positional arguments; recursive calls,
-multi-statement function bodies, and modules are not supported.
+supports positional arguments, local `let` bindings and nested `if`/`else`
+blocks. Bindings inside a block are private to that block. A function must
+produce a return value on its selected path. The compile-time evaluator
+evaluates both branches and subsequent expressions, then uses the first
+return on the selected path. Function call depth is limited to 64.
 Duplicate function or parameter names, unknown calls, and wrong argument counts
 are compile errors. Argument and return types must match exactly.
 

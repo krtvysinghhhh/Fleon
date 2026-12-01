@@ -209,6 +209,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
 }
 
 struct Parser {
+    call_depth: usize,
     tokens: Vec<Token>,
     current: usize,
     names: HashMap<String, Output>,
@@ -380,6 +381,7 @@ impl Parser {
             }
         }
         let mut call = Parser {
+            call_depth: self.call_depth + 1,
             tokens: function.body,
             current: 0,
             names: function
@@ -390,20 +392,12 @@ impl Parser {
                 .collect(),
             functions: self.functions.clone(),
         };
-        call.take(Kind::Return, "`return`")?;
-        let value = if function.returns == Type::Int {
-            if matches!(
-                call.tokens[call.current].kind,
-                Kind::Bool(_) | Kind::Text(_)
-            ) || matches!(&call.tokens[call.current].kind, Kind::Name(name) if !matches!(call.names.get(name), Some(Output::Number(_))))
-            {
-                call.value()?
-            } else {
-                Output::Number(call.integer()?)
-            }
-        } else {
-            call.value()?
-        };
+        if call.call_depth > 64 {
+            return Err(error(at, "compile-time call depth exceeded"));
+        }
+        let value = call
+            .return_block()?
+            .ok_or_else(|| error(at, "expected return on selected path"))?;
         if Type::of(&value) != function.returns {
             return Err(error(
                 at,
@@ -543,13 +537,62 @@ impl Parser {
             }
         }
     }
+    fn return_block(&mut self) -> Result<Option<Output>, String> {
+        let outer = self.names.clone();
+        let mut result = None;
+        while !matches!(self.tokens[self.current].kind, Kind::RBrace | Kind::End) {
+            let next = match self.tokens[self.current].kind {
+                Kind::Let => {
+                    self.statement()?;
+                    None
+                }
+                Kind::Return => {
+                    self.current += 1;
+                    Some(self.value()?)
+                }
+                Kind::If => {
+                    self.current += 1;
+                    let Output::Bool(test) = self.value()? else {
+                        return Err(error(
+                            self.tokens[self.current].at,
+                            "expected boolean condition",
+                        ));
+                    };
+                    self.take(Kind::LBrace, "`{`")?;
+                    let yes = self.return_block()?;
+                    self.take(Kind::RBrace, "`}`")?;
+                    let no = if self.tokens[self.current].kind == Kind::Else {
+                        self.current += 1;
+                        self.take(Kind::LBrace, "`{`")?;
+                        let no = self.return_block()?;
+                        self.take(Kind::RBrace, "`}`")?;
+                        no
+                    } else {
+                        None
+                    };
+                    if test { yes } else { no }
+                }
+                _ => {
+                    return Err(error(
+                        self.tokens[self.current].at,
+                        "expected binding, conditional or return",
+                    ));
+                }
+            };
+            result = result.or(next);
+        }
+        self.names = outer;
+        Ok(result)
+    }
     fn block(&mut self) -> Result<Vec<Output>, String> {
+        let outer = self.names.clone();
         self.take(Kind::LBrace, "`{`")?;
         let mut output = vec![];
         while !matches!(self.tokens[self.current].kind, Kind::RBrace) {
             output.extend(self.statement()?);
         }
         self.take(Kind::RBrace, "`}`")?;
+        self.names = outer;
         Ok(output)
     }
     fn statement(&mut self) -> Result<Vec<Output>, String> {
@@ -658,19 +701,20 @@ impl Parser {
             };
             self.take(Kind::LBrace, "`{`")?;
             let start = self.current;
-            while !matches!(self.tokens[self.current].kind, Kind::RBrace | Kind::End) {
-                if matches!(self.tokens[self.current].kind, Kind::LBrace) {
-                    return Err(error(
-                        self.tokens[self.current].at,
-                        "function body must contain one return expression",
-                    ));
+            let mut depth = 0;
+            while self.tokens[self.current].kind != Kind::End {
+                match self.tokens[self.current].kind {
+                    Kind::LBrace => depth += 1,
+                    Kind::RBrace if depth == 0 => break,
+                    Kind::RBrace => depth -= 1,
+                    _ => {}
                 }
                 self.current += 1;
             }
-            if !matches!(
-                self.tokens.get(start).map(|token| &token.kind),
-                Some(Kind::Return)
-            ) {
+            if !self.tokens[start..self.current]
+                .iter()
+                .any(|t| t.kind == Kind::Return)
+            {
                 return Err(error(
                     self.tokens[start].at,
                     "expected `return` in function body",
@@ -723,6 +767,7 @@ enum Output {
 }
 fn parse(source: &str) -> Result<Vec<Output>, String> {
     Parser {
+        call_depth: 0,
         tokens: lex(source)?,
         current: 0,
         names: HashMap::new(),
@@ -736,17 +781,23 @@ fn arm64_source(program: Vec<Output>) -> String {
         ".text\n.p2align 2\n.globl _main\n_main:\nstp x29, x30, [sp, #-16]!\nmov x29, sp\n",
     );
     let mut data = String::from(".section __TEXT,__const\n");
-    for (i, value) in program.into_iter().enumerate() {
+    let mut labels = HashMap::new();
+    for value in program {
         let text = match value {
             Output::Text(s) => s,
             Output::Number(n) => n.to_string(),
             Output::Bool(b) => b.to_string(),
         };
+        let i = labels.len();
+        let label = labels.get(&text).copied().unwrap_or(i);
         writeln!(
             code,
-            "adrp x0, Lstr{i}@PAGE\nadd x0, x0, Lstr{i}@PAGEOFF\nbl _puts"
+            "adrp x0, Lstr{label}@PAGE\nadd x0, x0, Lstr{label}@PAGEOFF\nbl _puts"
         )
         .unwrap();
+        if label != i {
+            continue;
+        }
         writeln!(data, "Lstr{i}:").unwrap();
         for part in text.as_bytes().chunks(32) {
             data.push_str(".byte ");
@@ -757,6 +808,7 @@ fn arm64_source(program: Vec<Output>) -> String {
             data.push('\n');
         }
         data.push_str(".byte 0\n");
+        labels.insert(text, i);
     }
     code.push_str("mov w0, #0\nldp x29, x30, [sp], #16\nret\n");
     code.push_str(&data);

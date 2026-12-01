@@ -1,0 +1,5 @@
+fn bad(x) {
+    if true { let hidden = x }
+    return hidden
+}
+fn main() { print(bad(1)) }

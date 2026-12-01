@@ -17,9 +17,11 @@ runner and indentation formatter, local package manifests and locks, and
 WebAssembly execution through a Node host. Reproducibility checking currently
 covers native program output on one toolchain.
 
-The compiler now parses declarations before `main` and evaluates typed calls
-at compile time. Next: robust function bodies and runtime calls, followed by
-modules, direct code generation, and target-independent tests.
+Functions now have scoped bindings and conditional returns. Native output
+pools repeated literals. The bundled math module provides min, max and clamp.
+Generated arithmetic and malformed-source checks supplement the shared
+fixtures. Source-install and compatibility guidance is in COMPATIBILITY.md.
+Runtime calls, richer libraries and release qualification remain open.
 
 1. Specify and implement robust function bodies, runtime values, and calls.
 2. Add modules and a tested error model.

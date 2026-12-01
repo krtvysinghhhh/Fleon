@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added block-local bindings and conditional returns to compile-time functions.
+- Added a bundled integer math module and native repeated-literal pooling.
+- Added a native size benchmark, generated regression checks, CI configuration
+  and a source-install compatibility guide.
+
 - Added local module imports, a portable evaluator and a WebAssembly output target.
 - Added project formatting, cross-backend language tests, local package builds with lock files, and a native reproducibility check.
 

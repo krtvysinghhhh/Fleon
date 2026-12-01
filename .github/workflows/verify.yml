@@ -1,0 +1,22 @@
+name: Verify compiler
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  language:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check && cargo test --locked && cargo build --release --locked
+      - run: |
+          export FLEONC="$PWD/target/release/fleonc"
+          python3 tools/verify_generated.py "$FLEONC"
+          python3 tools/fleon.py test tests/language --backend eval
+          python3 tools/fleon.py test tests/language --backend wasm
+          if [ "$(uname -sm)" = "Darwin arm64" ]; then
+            python3 tools/fleon.py test tests/language --backend native
+            python3 tools/fleon.py verify-build tests/language/math.fl
+          fi

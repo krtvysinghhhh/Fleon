@@ -68,7 +68,7 @@ No performance comparison has been established.
 
 ## Current limitations
 
-This is an early language prototype. Functions have one return expression and
+This is an early language prototype. Functions support local bindings and conditionals and
 execute at compile time. It requires Apple Silicon macOS and Apple Clang. It
 does not yet have a memory model, standard library, package manager, or cross-platform support.
 
