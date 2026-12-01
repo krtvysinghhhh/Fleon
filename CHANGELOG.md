@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.6
+
+- Added immutable compile-time integer bindings using `let`.
+- Added unknown-name diagnostics and binding coverage tests.
+
 ## 0.0.5
 
 - Added ordered multi-statement `main` bodies.

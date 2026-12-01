@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     env, fs,
     path::Path,
     process::{Command, ExitCode},
@@ -14,6 +15,9 @@ enum Kind {
     LBrace,
     RBrace,
     Plus,
+    Equal,
+    Let,
+    Name(String),
     Text(String),
     Number(i64),
     End,
@@ -57,6 +61,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 i += 1;
                 Kind::Plus
             }
+            b'=' => {
+                i += 1;
+                Kind::Equal
+            }
             b'"' => {
                 i += 1;
                 let start = i;
@@ -85,7 +93,8 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "fn" => Kind::Fn,
                     "main" => Kind::Main,
                     "print" => Kind::Print,
-                    word => return Err(error(at, &format!("unsupported word `{word}`"))),
+                    "let" => Kind::Let,
+                    word => Kind::Name(word.into()),
                 }
             }
             c if c.is_ascii_digit() => {
@@ -113,6 +122,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
 struct Parser {
     tokens: Vec<Token>,
     current: usize,
+    names: HashMap<String, i64>,
 }
 impl Parser {
     fn take(&mut self, expected: Kind, name: &str) -> Result<(), String> {
@@ -146,15 +156,39 @@ impl Parser {
                 }
                 Ok(Output::Number(total))
             }
+            Kind::Name(name) => {
+                self.current += 1;
+                self.names
+                    .get(name)
+                    .copied()
+                    .map(Output::Number)
+                    .ok_or_else(|| error(token.at, &format!("unknown name `{name}`")))
+            }
             _ => Err(error(token.at, "expected text or integer in print")),
         }
     }
-    fn statement(&mut self) -> Result<Output, String> {
+    fn statement(&mut self) -> Result<Option<Output>, String> {
+        if matches!(self.tokens[self.current].kind, Kind::Let) {
+            self.current += 1;
+            let token = &self.tokens[self.current];
+            let at = token.at;
+            let Kind::Name(name) = &token.kind else {
+                return Err(error(token.at, "expected name after `let`"));
+            };
+            let name = name.clone();
+            self.current += 1;
+            self.take(Kind::Equal, "`=`")?;
+            let Output::Number(value) = self.value()? else {
+                return Err(error(at, "local values must be integers"));
+            };
+            self.names.insert(name, value);
+            return Ok(None);
+        }
         self.take(Kind::Print, "`print`")?;
         self.take(Kind::LParen, "`(`")?;
         let output = self.value()?;
         self.take(Kind::RParen, "`)`")?;
-        Ok(output)
+        Ok(Some(output))
     }
     fn program(&mut self) -> Result<Vec<Output>, String> {
         self.take(Kind::Fn, "`fn`")?;
@@ -164,7 +198,9 @@ impl Parser {
         self.take(Kind::LBrace, "`{`")?;
         let mut output = vec![];
         while !matches!(self.tokens[self.current].kind, Kind::RBrace) {
-            output.push(self.statement()?);
+            if let Some(value) = self.statement()? {
+                output.push(value);
+            }
         }
         self.take(Kind::RBrace, "`}`")?;
         self.take(Kind::End, "end of file")?;
@@ -180,6 +216,7 @@ fn parse(source: &str) -> Result<Vec<Output>, String> {
     Parser {
         tokens: lex(source)?,
         current: 0,
+        names: HashMap::new(),
     }
     .program()
 }
@@ -253,7 +290,7 @@ mod tests {
     fn locates_unexpected_words() {
         assert_eq!(
             parse("fn main() { hello(\"x\") }").unwrap_err(),
-            "at byte 12: unsupported word `hello`"
+            "at byte 12: expected `print`"
         );
     }
     #[test]
@@ -282,6 +319,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(1) print(2) }").unwrap(),
             vec![Output::Number(1), Output::Number(2)]
+        );
+    }
+    #[test]
+    fn prints_a_named_integer() {
+        assert_eq!(
+            parse("fn main() { let answer = 40 + 2 print(answer) }").unwrap(),
+            vec![Output::Number(42)]
         );
     }
 }

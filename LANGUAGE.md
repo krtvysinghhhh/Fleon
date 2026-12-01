@@ -35,6 +35,10 @@ deterministic.
 Each `print` call is a statement; statements run in source order. A semicolon
 is not currently required or accepted between them.
 
+Integer values may be bound with `let name = expression` and read by a later
+`print(name)`. A name must be defined before it is read. Bindings are immutable
+and their expressions are evaluated at compile time in v0.0.6.
+
 ## Rejected input
 
 Variables, numbers, expressions, comments, additional functions, additional
