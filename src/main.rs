@@ -291,7 +291,22 @@ impl Parser {
         if let Kind::Text(text) = &self.tokens[self.current].kind {
             let text = text.clone();
             self.current += 1;
-            Ok(Output::Text(text))
+            if matches!(
+                self.tokens[self.current].kind,
+                Kind::EqualEqual | Kind::BangEqual
+            ) {
+                let unequal = matches!(self.tokens[self.current].kind, Kind::BangEqual);
+                self.current += 1;
+                let token = &self.tokens[self.current];
+                let Kind::Text(right) = &token.kind else {
+                    return Err(error(token.at, "expected text after comparison"));
+                };
+                let equal = text == *right;
+                self.current += 1;
+                Ok(Output::Bool(equal != unequal))
+            } else {
+                Ok(Output::Text(text))
+            }
         } else if let Kind::Bool(value) = self.tokens[self.current].kind {
             self.current += 1;
             if matches!(
@@ -604,6 +619,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(true == false) print(true != false) }").unwrap(),
             vec![Output::Bool(false), Output::Bool(true)]
+        );
+    }
+    #[test]
+    fn compares_text() {
+        assert_eq!(
+            parse("fn main() { print(\"a\" == \"a\") print(\"a\" != \"b\") }").unwrap(),
+            vec![Output::Bool(true), Output::Bool(true)]
         );
     }
     #[test]
