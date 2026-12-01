@@ -20,6 +20,7 @@ enum Kind {
     Slash,
     Equal,
     Let,
+    Bool(bool),
     Name(String),
     Text(String),
     Number(i64),
@@ -109,6 +110,8 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "main" => Kind::Main,
                     "print" => Kind::Print,
                     "let" => Kind::Let,
+                    "true" => Kind::Bool(true),
+                    "false" => Kind::Bool(false),
                     word => Kind::Name(word.into()),
                 }
             }
@@ -207,6 +210,9 @@ impl Parser {
             let text = text.clone();
             self.current += 1;
             Ok(Output::Text(text))
+        } else if let Kind::Bool(value) = self.tokens[self.current].kind {
+            self.current += 1;
+            Ok(Output::Bool(value))
         } else {
             Ok(Output::Number(self.integer()?))
         }
@@ -255,6 +261,7 @@ impl Parser {
 enum Output {
     Text(String),
     Number(i64),
+    Bool(bool),
 }
 fn parse(source: &str) -> Result<Vec<Output>, String> {
     Parser {
@@ -270,6 +277,7 @@ fn c_source(output: Vec<Output>) -> String {
         .map(|item| match item {
             Output::Text(text) => format!("puts(\"{text}\");"),
             Output::Number(number) => format!("printf(\"%lld\\n\", (long long){number});"),
+            Output::Bool(value) => format!("puts(\"{}\");", if value { "true" } else { "false" }),
         })
         .collect::<String>();
     format!("#include <stdio.h>\nint main(void) {{ {body} }}\n")
@@ -399,6 +407,13 @@ mod tests {
             parse("fn main() { print(1 / 0) }")
                 .unwrap_err()
                 .contains("division by zero")
+        );
+    }
+    #[test]
+    fn prints_booleans() {
+        assert_eq!(
+            parse("fn main() { print(true) print(false) }").unwrap(),
+            vec![Output::Bool(true), Output::Bool(false)]
         );
     }
     #[test]

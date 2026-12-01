@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.12
+
+- Added boolean literals and native boolean output.
+
 ## 0.0.11
 
 - Added checked integer division and divide-by-zero diagnostics.
