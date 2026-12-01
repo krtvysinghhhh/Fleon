@@ -347,10 +347,16 @@ impl Parser {
             if matches!(self.tokens[self.current].kind, Kind::LParen) {
                 self.current += 1;
                 let mut args = vec![];
-                while !matches!(self.tokens[self.current].kind, Kind::RParen) {
+                while !matches!(self.tokens[self.current].kind, Kind::RParen | Kind::End) {
                     args.push(self.value()?);
                     if !matches!(self.tokens[self.current].kind, Kind::RParen) {
                         self.take(Kind::Comma, "`,`")?;
+                        if matches!(self.tokens[self.current].kind, Kind::RParen) {
+                            return Err(error(
+                                self.tokens[self.current].at,
+                                "expected argument after `,`",
+                            ));
+                        }
                     }
                 }
                 self.take(Kind::RParen, "`)`")?;
@@ -583,7 +589,7 @@ impl Parser {
             self.current += 1;
             self.take(Kind::LParen, "`(`")?;
             let mut params = vec![];
-            while !matches!(self.tokens[self.current].kind, Kind::RParen) {
+            while !matches!(self.tokens[self.current].kind, Kind::RParen | Kind::End) {
                 let Kind::Name(param) = &self.tokens[self.current].kind else {
                     return Err(error(
                         self.tokens[self.current].at,
@@ -610,6 +616,12 @@ impl Parser {
                 params.push((param, ty));
                 if !matches!(self.tokens[self.current].kind, Kind::RParen) {
                     self.take(Kind::Comma, "`,`")?;
+                    if matches!(self.tokens[self.current].kind, Kind::RParen) {
+                        return Err(error(
+                            self.tokens[self.current].at,
+                            "expected parameter after `,`",
+                        ));
+                    }
                 }
             }
             self.take(Kind::RParen, "`)`")?;
@@ -850,6 +862,19 @@ mod tests {
             parse("fn f() { return 1 } fn f() { return 2 } fn main() {}")
                 .unwrap_err()
                 .contains("duplicate function")
+        );
+    }
+    #[test]
+    fn rejects_malformed_argument_lists() {
+        assert!(
+            parse("fn f(x: Int) { return x } fn main() { print(f(1,)) }")
+                .unwrap_err()
+                .contains("expected argument after `,`")
+        );
+        assert!(
+            parse("fn f(x: Int,) { return x } fn main() {}")
+                .unwrap_err()
+                .contains("expected parameter after `,`")
         );
     }
     #[test]

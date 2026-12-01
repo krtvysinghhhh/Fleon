@@ -5,6 +5,7 @@
 - Added a limited compile-time integer function declaration and call form.
 - Added diagnostics for duplicate declarations and invalid function calls.
 - Rejected malformed function bodies before evaluating calls.
+- Rejected trailing commas in function parameters and calls with explicit diagnostics.
 
 ## 0.0.25
 
