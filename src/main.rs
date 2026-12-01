@@ -204,6 +204,13 @@ impl Parser {
     fn atom(&mut self) -> Result<i64, String> {
         let token = &self.tokens[self.current];
         match &token.kind {
+            Kind::Minus => {
+                self.current += 1;
+                let at = self.tokens[self.current].at;
+                self.atom()?
+                    .checked_neg()
+                    .ok_or_else(|| error(at, "integer negation overflow"))
+            }
             Kind::LParen => {
                 self.current += 1;
                 let output = self.integer()?;
@@ -508,6 +515,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(42 - 2) }").unwrap(),
             vec![Output::Number(40)]
+        );
+    }
+    #[test]
+    fn accepts_negative_integers() {
+        assert_eq!(
+            parse("fn main() { print(-42) }").unwrap(),
+            vec![Output::Number(-42)]
         );
     }
     #[test]

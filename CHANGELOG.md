@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.25
+
+- Added checked unary negation for integer literals and expressions.
+
 ## 0.0.24
 
 - Added optional semicolon statement separators.
