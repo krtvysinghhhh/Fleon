@@ -149,16 +149,23 @@ impl Parser {
             _ => Err(error(token.at, "expected text or integer in print")),
         }
     }
-    fn program(&mut self) -> Result<Output, String> {
+    fn statement(&mut self) -> Result<Output, String> {
+        self.take(Kind::Print, "`print`")?;
+        self.take(Kind::LParen, "`(`")?;
+        let output = self.value()?;
+        self.take(Kind::RParen, "`)`")?;
+        Ok(output)
+    }
+    fn program(&mut self) -> Result<Vec<Output>, String> {
         self.take(Kind::Fn, "`fn`")?;
         self.take(Kind::Main, "`main`")?;
         self.take(Kind::LParen, "`(`")?;
         self.take(Kind::RParen, "`)`")?;
         self.take(Kind::LBrace, "`{`")?;
-        self.take(Kind::Print, "`print`")?;
-        self.take(Kind::LParen, "`(`")?;
-        let output = self.value()?;
-        self.take(Kind::RParen, "`)`")?;
+        let mut output = vec![];
+        while !matches!(self.tokens[self.current].kind, Kind::RBrace) {
+            output.push(self.statement()?);
+        }
         self.take(Kind::RBrace, "`}`")?;
         self.take(Kind::End, "end of file")?;
         Ok(output)
@@ -169,22 +176,22 @@ enum Output {
     Text(String),
     Number(i64),
 }
-fn parse(source: &str) -> Result<Output, String> {
+fn parse(source: &str) -> Result<Vec<Output>, String> {
     Parser {
         tokens: lex(source)?,
         current: 0,
     }
     .program()
 }
-fn c_source(output: Output) -> String {
-    match output {
-        Output::Text(text) => {
-            format!("#include <stdio.h>\nint main(void) {{ puts(\"{text}\"); }}\n")
-        }
-        Output::Number(number) => format!(
-            "#include <stdio.h>\nint main(void) {{ printf(\"%lld\\n\", (long long){number}); }}\n"
-        ),
-    }
+fn c_source(output: Vec<Output>) -> String {
+    let body = output
+        .into_iter()
+        .map(|item| match item {
+            Output::Text(text) => format!("puts(\"{text}\");"),
+            Output::Number(number) => format!("printf(\"%lld\\n\", (long long){number});"),
+        })
+        .collect::<String>();
+    format!("#include <stdio.h>\nint main(void) {{ {body} }}\n")
 }
 fn compile(input: &Path, output: &Path) -> Result<(), String> {
     let program = parse(
@@ -239,7 +246,7 @@ mod tests {
     fn accepts_whitespace() {
         assert_eq!(
             parse(" fn main ( ) { print ( \"hi\" ) } ").unwrap(),
-            Output::Text("hi".into())
+            vec![Output::Text("hi".into())]
         );
     }
     #[test]
@@ -267,7 +274,14 @@ mod tests {
     fn adds_integers() {
         assert_eq!(
             parse("fn main() { print(40 + 2) }").unwrap(),
-            Output::Number(42)
+            vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn accepts_multiple_statements() {
+        assert_eq!(
+            parse("fn main() { print(1) print(2) }").unwrap(),
+            vec![Output::Number(1), Output::Number(2)]
         );
     }
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5
+
+- Added ordered multi-statement `main` bodies.
+- Preserved native code generation for text and integer output.
+
 ## 0.0.4
 
 - Added integer literals and compile-time integer addition in `print`.

@@ -16,7 +16,7 @@ fn main() {
 
 Whitespace outside a string is insignificant. The opening `fn main() {` and
 the final `}` may be separated by whitespace. The function body currently
-contains exactly one call to `print`.
+contains one or more calls to `print`.
 
 ## Values
 
@@ -31,6 +31,9 @@ v0.0.4 are evaluated at compile time; overflow is rejected.
 
 `print("text")` writes the text followed by one line feed. Output is
 deterministic.
+
+Each `print` call is a statement; statements run in source order. A semicolon
+is not currently required or accepted between them.
 
 ## Rejected input
 
