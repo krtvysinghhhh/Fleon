@@ -1,0 +1,10 @@
+// A compact Fleon conditional program.
+fn main() {
+  if 84 >= 90 {
+    print("A")
+  } else if 84 >= 75 {
+    print("B")
+  } else {
+    print("C")
+  }
+}

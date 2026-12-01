@@ -25,6 +25,8 @@ cargo build --release
 ./hello
 ```
 
+For a conditional example, compile `examples/conditions.fl`; it prints `B`.
+
 ### Verify
 
 ```sh
