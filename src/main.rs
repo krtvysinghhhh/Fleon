@@ -23,6 +23,8 @@ enum Kind {
     BangEqual,
     Less,
     Greater,
+    LessEqual,
+    GreaterEqual,
     Let,
     If,
     Else,
@@ -103,11 +105,21 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             b'<' => {
                 i += 1;
-                Kind::Less
+                if i < bytes.len() && bytes[i] == b'=' {
+                    i += 1;
+                    Kind::LessEqual
+                } else {
+                    Kind::Less
+                }
             }
             b'>' => {
                 i += 1;
-                Kind::Greater
+                if i < bytes.len() && bytes[i] == b'=' {
+                    i += 1;
+                    Kind::GreaterEqual
+                } else {
+                    Kind::Greater
+                }
             }
             b'"' => {
                 i += 1;
@@ -247,14 +259,25 @@ impl Parser {
             let left = self.integer()?;
             if matches!(
                 self.tokens[self.current].kind,
-                Kind::EqualEqual | Kind::BangEqual | Kind::Less | Kind::Greater
+                Kind::EqualEqual
+                    | Kind::BangEqual
+                    | Kind::Less
+                    | Kind::Greater
+                    | Kind::LessEqual
+                    | Kind::GreaterEqual
             ) {
                 let unequal = matches!(self.tokens[self.current].kind, Kind::BangEqual);
                 let less = matches!(self.tokens[self.current].kind, Kind::Less);
                 let greater = matches!(self.tokens[self.current].kind, Kind::Greater);
+                let less_equal = matches!(self.tokens[self.current].kind, Kind::LessEqual);
+                let greater_equal = matches!(self.tokens[self.current].kind, Kind::GreaterEqual);
                 self.current += 1;
                 let right = self.integer()?;
-                Ok(Output::Bool(if less {
+                Ok(Output::Bool(if less_equal {
+                    left <= right
+                } else if greater_equal {
+                    left >= right
+                } else if less {
                     left < right
                 } else if greater {
                     left > right
@@ -503,6 +526,13 @@ mod tests {
     fn compares_integer_order() {
         assert_eq!(
             parse("fn main() { print(2 < 3) print(3 > 2) }").unwrap(),
+            vec![Output::Bool(true), Output::Bool(true)]
+        );
+    }
+    #[test]
+    fn compares_integers_inclusively() {
+        assert_eq!(
+            parse("fn main() { print(2 <= 2) print(3 >= 2) }").unwrap(),
             vec![Output::Bool(true), Output::Bool(true)]
         );
     }
