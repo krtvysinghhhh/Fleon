@@ -12,6 +12,10 @@ behaviour, target boundary, and diagnostic expectations are defined in
 
 ## Next milestones
 
+The compiler now parses declarations before `main` and evaluates typed calls
+at compile time. Next: robust function bodies and runtime calls, followed by
+modules, direct code generation, and target-independent tests.
+
 1. Add expressions and typed local values after their semantics are specified.
 3. Replace the C translation bridge with a direct backend after semantics are stable.
 4. Add target-independent tests before making cross-platform claims.

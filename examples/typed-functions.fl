@@ -1,0 +1,9 @@
+fn label(value: Text) -> Text { return value }
+fn enabled(flag: Bool) -> Bool { return flag }
+fn double(value: Int) -> Int { return value * 2 }
+
+fn main() {
+  print(label("ok"))
+  print(enabled(true))
+  print(double(21))
+}

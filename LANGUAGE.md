@@ -2,10 +2,14 @@
 
 ## Experimental functions
 
-Before `main`, declare `fn name(parameter) { return integer_expression }`.
+Before `main`, declare functions with typed parameters and a return type:
+`fn double(value: Int) -> Int { return value * 2 }`. Supported types are
+`Int`, `Bool`, and `Text`. The default for omitted annotations is `Int`.
 Calls in value positions are evaluated at compile time. This initial subset
-supports integer return expressions and positional arguments; type annotations,
-recursive calls, multi-statement function bodies, and modules are not supported.
+supports a single return expression and positional arguments; recursive calls,
+multi-statement function bodies, and modules are not supported.
+Duplicate function or parameter names, unknown calls, and wrong argument counts
+are compile errors. Argument and return types must match exactly.
 
 This document defines the supported Fleon language in v0.0.2. Any feature not
 defined here is unsupported; the compiler must reject it rather than guessing.

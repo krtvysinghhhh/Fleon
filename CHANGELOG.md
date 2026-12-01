@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added a limited compile-time integer function declaration and call form.
+- Added diagnostics for duplicate declarations and invalid function calls.
 
 ## 0.0.25
 

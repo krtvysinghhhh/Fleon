@@ -16,6 +16,8 @@ enum Kind {
     LBrace,
     RBrace,
     Comma,
+    Colon,
+    Arrow,
     Plus,
     Minus,
     Star,
@@ -80,6 +82,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 i += 1;
                 Kind::Comma
             }
+            b':' => {
+                i += 1;
+                Kind::Colon
+            }
             b'}' => {
                 i += 1;
                 Kind::RBrace
@@ -90,7 +96,12 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             b'-' => {
                 i += 1;
-                Kind::Minus
+                if i < bytes.len() && bytes[i] == b'>' {
+                    i += 1;
+                    Kind::Arrow
+                } else {
+                    Kind::Minus
+                }
             }
             b'*' => {
                 i += 1;
@@ -199,9 +210,51 @@ struct Parser {
     tokens: Vec<Token>,
     current: usize,
     names: HashMap<String, Output>,
-    functions: HashMap<String, (Vec<String>, Vec<Token>)>,
+    functions: HashMap<String, Function>,
+}
+#[derive(Clone)]
+struct Function {
+    params: Vec<(String, Type)>,
+    returns: Type,
+    body: Vec<Token>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Type {
+    Int,
+    Bool,
+    Text,
+}
+impl Type {
+    fn of(value: &Output) -> Self {
+        match value {
+            Output::Number(_) => Self::Int,
+            Output::Bool(_) => Self::Bool,
+            Output::Text(_) => Self::Text,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Int => "Int",
+            Self::Bool => "Bool",
+            Self::Text => "Text",
+        }
+    }
 }
 impl Parser {
+    fn type_name(&mut self) -> Result<Type, String> {
+        let token = &self.tokens[self.current];
+        let Kind::Name(name) = &token.kind else {
+            return Err(error(token.at, "expected type name"));
+        };
+        let result = match name.as_str() {
+            "Int" => Type::Int,
+            "Bool" => Type::Bool,
+            "Text" => Type::Text,
+            _ => return Err(error(token.at, "unknown type")),
+        };
+        self.current += 1;
+        Ok(result)
+    }
     fn take(&mut self, expected: Kind, name: &str) -> Result<(), String> {
         let token = &self.tokens[self.current];
         if std::mem::discriminant(&token.kind) != std::mem::discriminant(&expected) {
@@ -301,24 +354,55 @@ impl Parser {
                     }
                 }
                 self.take(Kind::RParen, "`)`")?;
-                let (params, body) = self
+                let function = self
                     .functions
                     .get(&name)
                     .cloned()
                     .ok_or_else(|| error(at, &format!("unknown function `{name}`")))?;
-                if args.len() != params.len() {
+                if args.len() != function.params.len() {
                     return Err(error(at, "wrong number of arguments"));
                 }
+                for ((_, expected), actual) in function.params.iter().zip(&args) {
+                    if Type::of(actual) != *expected {
+                        return Err(error(
+                            at,
+                            &format!("expected {} argument", expected.label()),
+                        ));
+                    }
+                }
                 let mut call = Parser {
-                    tokens: body,
+                    tokens: function.body,
                     current: 0,
-                    names: params.into_iter().zip(args).collect(),
+                    names: function
+                        .params
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .zip(args)
+                        .collect(),
                     functions: self.functions.clone(),
                 };
                 call.take(Kind::Return, "`return`")?;
-                let value = call.integer()?;
+                let value = if function.returns == Type::Int {
+                    if matches!(
+                        call.tokens[call.current].kind,
+                        Kind::Bool(_) | Kind::Text(_)
+                    ) || matches!(&call.tokens[call.current].kind, Kind::Name(name) if !matches!(call.names.get(name), Some(Output::Number(_))))
+                    {
+                        call.value()?
+                    } else {
+                        Output::Number(call.integer()?)
+                    }
+                } else {
+                    call.value()?
+                };
+                if Type::of(&value) != function.returns {
+                    return Err(error(
+                        at,
+                        &format!("expected {} return value", function.returns.label()),
+                    ));
+                }
                 call.take(Kind::End, "end of function")?;
-                return Ok(Output::Number(value));
+                return Ok(value);
             }
             let value = self
                 .names
@@ -506,13 +590,35 @@ impl Parser {
                         "expected parameter name",
                     ));
                 };
-                params.push(param.clone());
+                if params
+                    .iter()
+                    .any(|(name, _): &(String, Type)| name == param)
+                {
+                    return Err(error(
+                        self.tokens[self.current].at,
+                        &format!("duplicate parameter `{param}`"),
+                    ));
+                }
+                let param = param.clone();
                 self.current += 1;
+                let ty = if matches!(self.tokens[self.current].kind, Kind::Colon) {
+                    self.current += 1;
+                    self.type_name()?
+                } else {
+                    Type::Int
+                };
+                params.push((param, ty));
                 if !matches!(self.tokens[self.current].kind, Kind::RParen) {
                     self.take(Kind::Comma, "`,`")?;
                 }
             }
             self.take(Kind::RParen, "`)`")?;
+            let returns = if matches!(self.tokens[self.current].kind, Kind::Arrow) {
+                self.current += 1;
+                self.type_name()?
+            } else {
+                Type::Int
+            };
             self.take(Kind::LBrace, "`{`")?;
             let start = self.current;
             while !matches!(self.tokens[self.current].kind, Kind::RBrace | Kind::End) {
@@ -530,9 +636,20 @@ impl Parser {
                 at: self.tokens[self.current].at,
             });
             self.take(Kind::RBrace, "`}`")?;
-            if self.functions.insert(name, (params, body)).is_some() {
-                return Err(error(self.tokens[self.current].at, "duplicate function"));
+            if self.functions.contains_key(&name) {
+                return Err(error(
+                    self.tokens[self.current].at,
+                    &format!("duplicate function `{name}`"),
+                ));
             }
+            self.functions.insert(
+                name,
+                Function {
+                    params,
+                    returns,
+                    body,
+                },
+            );
         }
         self.take(Kind::Fn, "`fn`")?;
         self.take(Kind::Main, "`main`")?;
@@ -692,6 +809,46 @@ mod tests {
         assert_eq!(
             parse("fn double(value) { return value * 2 } fn main() { print(double(21)) }").unwrap(),
             vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn rejects_invalid_function_calls() {
+        assert!(
+            parse("fn double(value) { return value * 2 } fn main() { print(double()) }")
+                .unwrap_err()
+                .contains("wrong number of arguments")
+        );
+        assert!(
+            parse("fn main() { print(missing(1)) }")
+                .unwrap_err()
+                .contains("unknown function")
+        );
+        assert!(
+            parse("fn twice(value, value) { return value } fn main() {}")
+                .unwrap_err()
+                .contains("duplicate parameter")
+        );
+        assert!(
+            parse("fn f() { return 1 } fn f() { return 2 } fn main() {}")
+                .unwrap_err()
+                .contains("duplicate function")
+        );
+    }
+    #[test]
+    fn calls_typed_functions() {
+        assert_eq!(parse("fn label(value: Text) -> Text { return value } fn enabled(flag: Bool) -> Bool { return flag } fn double(value: Int) -> Int { return value * 2 } fn main() { print(label(\"ok\")) print(enabled(true)) print(double(21)) }").unwrap(), vec![Output::Text("ok".into()), Output::Bool(true), Output::Number(42)]);
+    }
+    #[test]
+    fn rejects_function_type_errors() {
+        assert!(
+            parse("fn f(x: Int) -> Int { return x } fn main() { print(f(true)) }")
+                .unwrap_err()
+                .contains("expected Int argument")
+        );
+        assert!(
+            parse("fn f(x: Bool) -> Int { return x } fn main() { print(f(true)) }")
+                .unwrap_err()
+                .contains("expected Int return value")
         );
     }
     #[test]
