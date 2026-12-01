@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed chained subtraction, arithmetic starting with a local binding, and comparisons starting with a function call.
+
 - Allowed compile-time integer function calls inside arithmetic expressions.
 - Added a limited compile-time integer function declaration and call form.
 - Added diagnostics for duplicate declarations and invalid function calls.

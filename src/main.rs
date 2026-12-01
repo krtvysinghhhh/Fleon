@@ -310,7 +310,7 @@ impl Parser {
         let value = self.atom()?;
         self.integer_from(value)
     }
-    fn integer_from(&mut self, mut total: i64) -> Result<i64, String> {
+    fn product_from(&mut self, mut total: i64) -> Result<i64, String> {
         while matches!(self.tokens[self.current].kind, Kind::Star | Kind::Slash) {
             let divide = matches!(self.tokens[self.current].kind, Kind::Slash);
             self.current += 1;
@@ -326,11 +326,16 @@ impl Parser {
                     .ok_or_else(|| error(at, "integer multiplication overflow"))?
             };
         }
+        Ok(total)
+    }
+    fn integer_from(&mut self, first: i64) -> Result<i64, String> {
+        let mut total = self.product_from(first)?;
         while matches!(self.tokens[self.current].kind, Kind::Plus | Kind::Minus) {
             let minus = matches!(self.tokens[self.current].kind, Kind::Minus);
             self.current += 1;
             let at = self.tokens[self.current].at;
-            let value = self.integer()?;
+            let first = self.atom()?;
+            let value = self.product_from(first)?;
             total = if minus {
                 total.checked_sub(value)
             } else {
@@ -421,17 +426,18 @@ impl Parser {
             let at = self.tokens[self.current].at;
             let name = name.clone();
             self.current += 1;
-            if matches!(self.tokens[self.current].kind, Kind::LParen) {
-                return match self.call(at, name)? {
-                    Output::Number(value) => Ok(Output::Number(self.integer_from(value)?)),
-                    value => Ok(value),
-                };
-            }
-            let value = self
-                .names
-                .get(&name)
-                .cloned()
-                .ok_or_else(|| error(at, &format!("unknown name `{name}`")))?;
+            let value = if matches!(self.tokens[self.current].kind, Kind::LParen) {
+                self.call(at, name)?
+            } else {
+                self.names
+                    .get(&name)
+                    .cloned()
+                    .ok_or_else(|| error(at, &format!("unknown name `{name}`")))?
+            };
+            let value = match value {
+                Output::Number(n) => Output::Number(self.integer_from(n)?),
+                other => other,
+            };
             if matches!(
                 self.tokens[self.current].kind,
                 Kind::EqualEqual | Kind::BangEqual
@@ -951,6 +957,15 @@ mod tests {
         assert_eq!(
             parse("fn main() { print((40 + 2)) }").unwrap(),
             vec![Output::Number(42)]
+        );
+    }
+    #[test]
+    fn chains_named_arithmetic_and_compares_calls() {
+        let source =
+            "fn id(x) { return x } fn main() { let n = 20 print(n - 4 * 2 - 3) print(id(9) >= 8) }";
+        assert_eq!(
+            parse(source).unwrap(),
+            vec![Output::Number(9), Output::Bool(true)]
         );
     }
     #[test]

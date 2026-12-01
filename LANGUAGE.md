@@ -31,6 +31,9 @@ may contain `let`, `print`, and compile-time conditional statements.
 
 ## Values
 
+Arithmetic operators of equal precedence evaluate from left to right.
+For example, `20 - 4 * 2 - 3` produces `9`.
+
 Supported values are text literals and signed 64-bit integer literals. Text
 literals may not contain a double quote, a backslash, a line feed, or a
 carriage return. Escape sequences are not supported yet.
