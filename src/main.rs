@@ -190,7 +190,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
 struct Parser {
     tokens: Vec<Token>,
     current: usize,
-    names: HashMap<String, i64>,
+    names: HashMap<String, Output>,
 }
 impl Parser {
     fn take(&mut self, expected: Kind, name: &str) -> Result<(), String> {
@@ -227,10 +227,11 @@ impl Parser {
             }
             Kind::Name(name) => {
                 self.current += 1;
-                self.names
-                    .get(name)
-                    .copied()
-                    .ok_or_else(|| error(token.at, &format!("unknown name `{name}`")))
+                match self.names.get(name) {
+                    Some(Output::Number(value)) => Ok(*value),
+                    Some(_) => Err(error(token.at, "expected integer")),
+                    None => Err(error(token.at, &format!("unknown name `{name}`"))),
+                }
             }
             _ => Err(error(token.at, "expected integer")),
         }
@@ -276,6 +277,16 @@ impl Parser {
                 ));
             };
             return Ok(Output::Bool(!value));
+        }
+        if let Kind::Name(name) = &self.tokens[self.current].kind {
+            let at = self.tokens[self.current].at;
+            let name = name.clone();
+            self.current += 1;
+            return self
+                .names
+                .get(&name)
+                .cloned()
+                .ok_or_else(|| error(at, &format!("unknown name `{name}`")));
         }
         if let Kind::Text(text) = &self.tokens[self.current].kind {
             let text = text.clone();
@@ -349,16 +360,13 @@ impl Parser {
         if matches!(self.tokens[self.current].kind, Kind::Let) {
             self.current += 1;
             let token = &self.tokens[self.current];
-            let at = token.at;
             let Kind::Name(name) = &token.kind else {
                 return Err(error(token.at, "expected name after `let`"));
             };
             let name = name.clone();
             self.current += 1;
             self.take(Kind::Equal, "`=`")?;
-            let Output::Number(value) = self.value()? else {
-                return Err(error(at, "local values must be integers"));
-            };
+            let value = self.value()?;
             self.names.insert(name, value);
             return Ok(vec![]);
         }
@@ -378,7 +386,7 @@ impl Parser {
         Ok(output)
     }
 }
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Output {
     Text(String),
     Number(i64),
