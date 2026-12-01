@@ -389,8 +389,11 @@ impl Parser {
             let then_output = self.block()?;
             let else_output = if matches!(self.tokens[self.current].kind, Kind::Else) {
                 self.current += 1;
-                let output = self.block()?;
-                output
+                if matches!(self.tokens[self.current].kind, Kind::If) {
+                    self.statement()?
+                } else {
+                    self.block()?
+                }
             } else {
                 vec![]
             };
@@ -689,6 +692,16 @@ mod tests {
         assert_eq!(
             parse("fn main() { if true { print(1) print(2) } else { print(3) } }").unwrap(),
             vec![Output::Number(1), Output::Number(2)]
+        );
+    }
+    #[test]
+    fn selects_else_if_branch() {
+        assert_eq!(
+            parse(
+                "fn main() { if false { print(1) } else if true { print(2) } else { print(3) } }"
+            )
+            .unwrap(),
+            vec![Output::Number(2)]
         );
     }
     #[test]
