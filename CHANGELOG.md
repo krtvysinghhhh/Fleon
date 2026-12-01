@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.24
+
+- Added optional semicolon statement separators.
+
 ## 0.0.23
 
 - Added `//` single-line comments.

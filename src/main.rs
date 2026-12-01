@@ -55,7 +55,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
             continue;
         }
-        if bytes[i].is_ascii_whitespace() {
+        if bytes[i].is_ascii_whitespace() || bytes[i] == b';' {
             i += 1;
             continue;
         }
@@ -613,6 +613,13 @@ mod tests {
     fn accepts_multiple_statements() {
         assert_eq!(
             parse("fn main() { print(1) print(2) }").unwrap(),
+            vec![Output::Number(1), Output::Number(2)]
+        );
+    }
+    #[test]
+    fn accepts_optional_semicolons() {
+        assert_eq!(
+            parse("fn main() { print(1); print(2); }").unwrap(),
             vec![Output::Number(1), Output::Number(2)]
         );
     }
