@@ -436,6 +436,9 @@ fn run() -> Result<(), String> {
     {
         return Err("source file must use the `.fl` extension".into());
     }
+    if Path::new(&input) == Path::new(&output) {
+        return Err("output path must not overwrite the source file".into());
+    }
     compile(Path::new(&input), Path::new(&output))
 }
 fn main() -> ExitCode {
