@@ -25,6 +25,7 @@ enum Kind {
     Greater,
     LessEqual,
     GreaterEqual,
+    Bang,
     Let,
     If,
     Else,
@@ -100,7 +101,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     i += 1;
                     Kind::BangEqual
                 } else {
-                    return Err(error(at, "expected `=` after `!`"));
+                    Kind::Bang
                 }
             }
             b'<' => {
@@ -248,6 +249,16 @@ impl Parser {
         Ok(total)
     }
     fn value(&mut self) -> Result<Output, String> {
+        if matches!(self.tokens[self.current].kind, Kind::Bang) {
+            self.current += 1;
+            let Output::Bool(value) = self.value()? else {
+                return Err(error(
+                    self.tokens[self.current].at,
+                    "expected boolean after `!`",
+                ));
+            };
+            return Ok(Output::Bool(!value));
+        }
         if let Kind::Text(text) = &self.tokens[self.current].kind {
             let text = text.clone();
             self.current += 1;
@@ -506,6 +517,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(true) print(false) }").unwrap(),
             vec![Output::Bool(true), Output::Bool(false)]
+        );
+    }
+    #[test]
+    fn negates_booleans() {
+        assert_eq!(
+            parse("fn main() { print(!false) }").unwrap(),
+            vec![Output::Bool(true)]
         );
     }
     #[test]

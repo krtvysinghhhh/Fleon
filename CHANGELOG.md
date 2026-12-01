@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.19
+
+- Added boolean negation with `!`.
+
 ## 0.0.18
 
 - Added integer less-than-or-equal and greater-than-or-equal comparisons.
