@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.23
+
+- Added `//` single-line comments.
+
 ## 0.0.22
 
 - Reject command-line source paths without the `.fl` extension.

@@ -48,6 +48,13 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
     let mut tokens = vec![];
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
         if bytes[i].is_ascii_whitespace() {
             i += 1;
             continue;
@@ -459,6 +466,13 @@ mod tests {
         assert_eq!(
             parse(" fn main ( ) { print ( \"hi\" ) } ").unwrap(),
             vec![Output::Text("hi".into())]
+        );
+    }
+    #[test]
+    fn ignores_line_comments() {
+        assert_eq!(
+            parse("// note\nfn main() { // value\n print(42) }").unwrap(),
+            vec![Output::Number(42)]
         );
     }
     #[test]
