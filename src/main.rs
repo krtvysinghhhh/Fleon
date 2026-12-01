@@ -13,7 +13,9 @@ enum Kind {
     RParen,
     LBrace,
     RBrace,
+    Plus,
     Text(String),
+    Number(i64),
     End,
 }
 struct Token {
@@ -51,6 +53,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 i += 1;
                 Kind::RBrace
             }
+            b'+' => {
+                i += 1;
+                Kind::Plus
+            }
             b'"' => {
                 i += 1;
                 let start = i;
@@ -82,6 +88,17 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     word => return Err(error(at, &format!("unsupported word `{word}`"))),
                 }
             }
+            c if c.is_ascii_digit() => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                Kind::Number(
+                    source[at..i]
+                        .parse()
+                        .map_err(|_| error(at, "integer is too large"))?,
+                )
+            }
             _ => return Err(error(at, "unexpected character")),
         };
         tokens.push(Token { kind, at });
@@ -106,16 +123,33 @@ impl Parser {
         self.current += 1;
         Ok(())
     }
-    fn text(&mut self) -> Result<String, String> {
+    fn value(&mut self) -> Result<Output, String> {
         let token = &self.tokens[self.current];
-        if let Kind::Text(text) = &token.kind {
-            self.current += 1;
-            Ok(text.clone())
-        } else {
-            Err(error(token.at, "expected text in print"))
+        match &token.kind {
+            Kind::Text(text) => {
+                self.current += 1;
+                Ok(Output::Text(text.clone()))
+            }
+            Kind::Number(number) => {
+                self.current += 1;
+                let mut total = *number;
+                while matches!(self.tokens[self.current].kind, Kind::Plus) {
+                    self.current += 1;
+                    let token = &self.tokens[self.current];
+                    let Kind::Number(value) = token.kind else {
+                        return Err(error(token.at, "expected integer after `+`"));
+                    };
+                    total = total
+                        .checked_add(value)
+                        .ok_or_else(|| error(token.at, "integer addition overflow"))?;
+                    self.current += 1;
+                }
+                Ok(Output::Number(total))
+            }
+            _ => Err(error(token.at, "expected text or integer in print")),
         }
     }
-    fn program(&mut self) -> Result<String, String> {
+    fn program(&mut self) -> Result<Output, String> {
         self.take(Kind::Fn, "`fn`")?;
         self.take(Kind::Main, "`main`")?;
         self.take(Kind::LParen, "`(`")?;
@@ -123,29 +157,41 @@ impl Parser {
         self.take(Kind::LBrace, "`{`")?;
         self.take(Kind::Print, "`print`")?;
         self.take(Kind::LParen, "`(`")?;
-        let text = self.text()?;
+        let output = self.value()?;
         self.take(Kind::RParen, "`)`")?;
         self.take(Kind::RBrace, "`}`")?;
         self.take(Kind::End, "end of file")?;
-        Ok(text)
+        Ok(output)
     }
 }
-fn parse(source: &str) -> Result<String, String> {
+#[derive(Debug, PartialEq)]
+enum Output {
+    Text(String),
+    Number(i64),
+}
+fn parse(source: &str) -> Result<Output, String> {
     Parser {
         tokens: lex(source)?,
         current: 0,
     }
     .program()
 }
-fn c_source(text: &str) -> String {
-    format!("#include <stdio.h>\nint main(void) {{ puts(\"{text}\"); }}\n")
+fn c_source(output: Output) -> String {
+    match output {
+        Output::Text(text) => {
+            format!("#include <stdio.h>\nint main(void) {{ puts(\"{text}\"); }}\n")
+        }
+        Output::Number(number) => format!(
+            "#include <stdio.h>\nint main(void) {{ printf(\"%lld\\n\", (long long){number}); }}\n"
+        ),
+    }
 }
 fn compile(input: &Path, output: &Path) -> Result<(), String> {
-    let text = parse(
+    let program = parse(
         &fs::read_to_string(input).map_err(|e| format!("cannot read {}: {e}", input.display()))?,
     )?;
     let c = output.with_extension("fleon.c");
-    fs::write(&c, c_source(&text)).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
+    fs::write(&c, c_source(program)).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
     let result = Command::new("clang")
         .args(["-arch", "arm64", "-O2", "-x", "c"])
         .arg(&c)
@@ -188,10 +234,13 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{Output, parse};
     #[test]
     fn accepts_whitespace() {
-        assert_eq!(parse(" fn main ( ) { print ( \"hi\" ) } ").unwrap(), "hi");
+        assert_eq!(
+            parse(" fn main ( ) { print ( \"hi\" ) } ").unwrap(),
+            Output::Text("hi".into())
+        );
     }
     #[test]
     fn locates_unexpected_words() {
@@ -204,7 +253,7 @@ mod tests {
     fn expects_a_text_literal() {
         assert_eq!(
             parse("fn main() { print() }").unwrap_err(),
-            "at byte 18: expected text in print"
+            "at byte 18: expected text or integer in print"
         );
     }
     #[test]
@@ -212,6 +261,13 @@ mod tests {
         assert_eq!(
             parse("fn main() { print(\"x) }").unwrap_err(),
             "at byte 18: unterminated text literal"
+        );
+    }
+    #[test]
+    fn adds_integers() {
+        assert_eq!(
+            parse("fn main() { print(40 + 2) }").unwrap(),
+            Output::Number(42)
         );
     }
 }

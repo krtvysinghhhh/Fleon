@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.4
+
+- Added integer literals and compile-time integer addition in `print`.
+- Added overflow-safe arithmetic diagnostics and compiler tests.
+
 ## 0.0.3
 
 - Replaced the syntax pattern matcher with a lexer and parser.

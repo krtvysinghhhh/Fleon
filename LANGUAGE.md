@@ -20,9 +20,12 @@ contains exactly one call to `print`.
 
 ## Values
 
-The sole supported value is a text literal written between double quotes. Text
+Supported values are text literals and signed 64-bit integer literals. Text
 literals may not contain a double quote, a backslash, a line feed, or a
 carriage return. Escape sequences are not supported yet.
+
+Integer addition uses `+`, such as `print(40 + 2)`. Integer expressions in
+v0.0.4 are evaluated at compile time; overflow is rejected.
 
 ## Output
 
