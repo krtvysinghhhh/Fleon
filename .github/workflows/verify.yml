@@ -16,6 +16,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "WASM_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
       - run: cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test --locked && cargo build --release --locked
       - run: |
           export FLEONC="$PWD/target/release/fleonc"
