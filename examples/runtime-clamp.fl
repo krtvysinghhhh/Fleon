@@ -1,0 +1,9 @@
+import "../std/math.fl"
+fn main() {
+    let bounded = clamp(readInt(), 0, 20)
+    if bounded == 20 {
+        print(100)
+    } else {
+        print(bounded)
+    }
+}

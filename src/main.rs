@@ -1,4 +1,7 @@
 mod modules;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod portable;
+mod runtime;
 mod wasm;
 use std::{
     collections::HashMap,
@@ -32,6 +35,8 @@ enum Kind {
     LessEqual,
     GreaterEqual,
     Bang,
+    And,
+    Or,
     Let,
     If,
     Else,
@@ -68,6 +73,14 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
         }
         let at = i;
         let kind = match bytes[i] {
+            b'&' | b'|' if bytes.get(i + 1) == Some(&bytes[i]) => {
+                i += 2;
+                if bytes[at] == b'&' {
+                    Kind::And
+                } else {
+                    Kind::Or
+                }
+            }
             b'(' => {
                 i += 1;
                 Kind::LParen
@@ -814,26 +827,52 @@ fn arm64_source(program: Vec<Output>) -> String {
     code.push_str(&data);
     code
 }
-fn compile(input: &Path, output: &Path) -> Result<(), String> {
+fn compile(input: &Path, output: &Path, runtime: bool) -> Result<(), String> {
     use std::{io::Write, process::Stdio};
-    let program = parse(&modules::load(input)?)?;
-    let mut child = Command::new("clang")
-        .args(["-arch", "arm64", "-x", "assembler", "-", "-o"])
-        .arg(output)
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not run clang: {e}"))?;
-    let sent = child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(arm64_source(program).as_bytes());
-    let status = child.wait().map_err(|e| e.to_string())?;
-    sent.map_err(|e| e.to_string())?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "clang could not produce an executable".into())
+    let source = modules::load(input)?;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if !runtime {
+        return portable::compile(parse(&source)?, output);
+    }
+    if runtime && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Err("runtime mode requires ARM64 macOS".into());
+    }
+    let asm = if runtime {
+        runtime::assembly(&source)?
+    } else {
+        arm64_source(parse(&source)?)
+    };
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = parent.join(format!(".fleon-build-{}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| format!("cannot stage output: {e}"))?;
+    let result = (|| {
+        let staged = dir.join("program");
+        let mut command = Command::new("clang");
+        command.args(["-arch", "arm64", "-x", "assembler", "-"]);
+        if runtime {
+            let io = dir.join("io.c");
+            std::fs::write(&io, include_bytes!("io.c")).map_err(|e| e.to_string())?;
+            command.args(["-x", "c", "-O2"]).arg(io);
+        }
+        let mut child = command
+            .arg("-o")
+            .arg(&staged)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not run clang: {e}"))?;
+        let sent = child.stdin.take().unwrap().write_all(asm.as_bytes());
+        let status = child.wait().map_err(|e| e.to_string())?;
+        sent.map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("clang could not produce an executable".into());
+        }
+        std::fs::rename(staged, output).map_err(|e| e.to_string())
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    result
 }
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
@@ -876,12 +915,21 @@ fn run() -> Result<(), String> {
         );
         return Ok(());
     }
+    let runtime = input == "runtime";
+    let input = if runtime {
+        args.next()
+            .ok_or("usage: fleonc runtime <source.fl> [-o <program>]")?
+    } else {
+        input
+    };
     let output = match args.next() {
         Some(flag) if flag == "-o" => args
             .next()
             .ok_or_else(|| "missing path after -o".to_owned())?,
         Some(_) => return Err("usage: fleonc <source.fl> [-o <program>]".into()),
-        None => Path::new(&input).with_extension("").into_os_string(),
+        None => Path::new(&input)
+            .with_extension(if cfg!(windows) { "exe" } else { "" })
+            .into_os_string(),
     };
     if args.next().is_some() {
         return Err("usage: fleonc <source.fl> [-o <program>]".into());
@@ -893,10 +941,14 @@ fn run() -> Result<(), String> {
     {
         return Err("source file must use the `.fl` extension".into());
     }
-    if Path::new(&input) == Path::new(&output) {
+    if Path::new(&input) == Path::new(&output)
+        || Path::new(&output)
+            .extension()
+            .is_some_and(|ext| ext == "fl")
+    {
         return Err("output path must not overwrite the source file".into());
     }
-    compile(Path::new(&input), Path::new(&output))
+    compile(Path::new(&input), Path::new(&output), runtime)
 }
 fn main() -> ExitCode {
     match run() {
