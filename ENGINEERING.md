@@ -30,3 +30,24 @@ One invocation of the release compiler on `tests/language/math.fl`, measured wit
 ## Resuming
 
 Start by comparing HEAD with this snapshot and inspecting [ROADMAP.md](ROADMAP.md). Preserve existing tests while introducing a typed representation and runtime code generation. The integration gate is one binary accepting multiple inputs after launch and calling the imported clamp function. Inspect native instructions and exercise invalid input and inactive branches. Record each new checkpoint with its exact tested commit and hosted run. A local pass does not establish hosted verification.
+
+## Unified runtime checkpoint
+
+Commit `7d41bca` replaced the evaluator-specific parser and three divergent
+backends with a shared parser, semantic analyzer, typed IR, conservative
+optimizer, bounded evaluator, C lowering, native driver, and freestanding
+WebAssembly driver. The default native command and WebAssembly now execute the
+same runtime functions and control flow. Original source file, line, and
+Unicode-scalar columns survive module flattening. Debug mode emits Fleon line
+mappings and named locals. LLDB stopped at `runtime-flow.fl:13` and read
+`fl_total_0 = 8` in the automated macOS test.
+
+On this Apple Silicon host, one unoptimized observation of the runtime-flow
+checkpoint compiled in 0.62 seconds with 41,402,368 bytes maximum resident
+set size. The 34,248-byte executable printed `24`; a first timed launch used
+1,671,168 bytes maximum resident set size and 0.15 seconds. Hyperfine across
+15 warmed invocations measured a 1.6 ms mean with 0.2 ms standard deviation.
+The original compile-time-only baseline compiled its smaller static math case
+in 0.03 seconds and produced a 33,432-byte executable, so compiler latency
+regressed materially as runtime C compilation was introduced. These workloads
+are different and do not support a runtime speed comparison.
