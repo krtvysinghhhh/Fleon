@@ -1,86 +1,61 @@
 # Fleon Language Specification
 
-## Experimental functions
+## Program structure
 
-Before `main`, declare functions with typed parameters and a return type:
+A program contains one `fn main() { ... }` entry point. Before `main`, declare
+functions with typed parameters and a return type, such as
 `fn double(value: Int) -> Int { return value * 2 }`. Supported types are
-`Int`, `Bool`, and `Text`. The default for omitted annotations is `Int`.
-Calls in value and integer-expression positions are evaluated at compile time. This initial subset
-supports positional arguments, local `let` bindings and nested `if`/`else`
-blocks. Bindings inside a block are private to that block. A function must
-produce a return value on its selected path. The compile-time evaluator
-evaluates both branches and subsequent expressions, then uses the first
-return on the selected path. Function call depth is limited to 64.
-Duplicate function or parameter names, unknown calls, and wrong argument counts
-are compile errors. Argument and return types must match exactly.
+`Int`, `Bool`, and `Text`. Omitted annotations default to `Int`.
 
-This document describes the current experimental subset. Unsupported syntax
-is rejected by the compiler.
+Functions execute at runtime and support positional arguments, recursion,
+immutable `let`, mutable `var`, assignments, early returns, and nested blocks.
+Bindings inside a block are private to that block. Every non-entry function
+must return a value on every reachable path. Call depth is limited to 256.
+The compiler validates all declarations, including unused functions.
 
-## Source files
+## Source files and modules
 
-A leading line such as `import "math/math.fl"` loads declarations relative
-to the importing file. Imported functions share one program-wide namespace.
-Each canonical file is loaded once. Import cycles, missing files, duplicate
-function names, and entry points in imported files are errors.
+Fleon source files use the `.fl` extension and UTF-8 text. A leading line such
+as `import "math/math.fl"` loads declarations relative to the importing file.
+Imported functions share one program-wide namespace. Each canonical file is
+loaded once. Import cycles, missing files, duplicate functions, and entry
+points in imported files are errors. Imports must precede declarations.
 
-Fleon source files use the `.fl` extension and UTF-8 text. A program contains
-one entry-point function:
+Whitespace outside text is insignificant. Semicolons are optional. `//`
+starts a line comment. Text literals may not contain quotes, backslashes, line
+feeds, or carriage returns. Escape sequences are not supported.
 
-```fleon
-fn main() {
-  print("Hello from Fleon")
-}
-```
+## Expressions and control flow
 
-Whitespace outside a string is insignificant. The opening `fn main() {` and
-the final `}` may be separated by whitespace. The function body currently
-may contain `let`, `print`, and compile-time conditional statements.
+Integer arithmetic uses checked signed 64-bit `+`, `-`, `*`, and `/`.
+Multiplication and division bind more tightly than addition and subtraction.
+Operators at the same precedence evaluate left to right. Overflow, division
+by zero, and `Int.min / -1` terminate with status 66.
 
-## Values
+Comparisons produce `Bool`. `!`, `&&`, and `||` require booleans. `&&` and
+`||` short-circuit, so the skipped expression has no observable effects.
+`if` and optional `else` choose one runtime branch. `while` repeats while its
+condition remains true. `for name in range(start, end)` is half-open. `break`
+and `continue` affect the nearest loop.
 
-Arithmetic operators of equal precedence evaluate from left to right.
-For example, `20 - 4 * 2 - 3` produces `9`.
-
-Supported values are text literals and signed 64-bit integer literals. Text
-literals may not contain a double quote, a backslash, a line feed, or a
-carriage return. Escape sequences are not supported yet.
-
-Boolean literals are `true` and `false`. They may be printed but are not
-implicitly converted to integers or text.
-
-Integer equality uses `==` and evaluates to a boolean.
-
-`if` accepts a boolean condition and selects a statement block at compile
-time. An optional `else` block supplies the false branch. Blocks may contain
-multiple statements or nested conditionals.
-
-Integer addition, subtraction, and multiplication use `+`, `-`, and `*`, such
-as `print(6 * 7)`.
-Integer expressions are evaluated at compile time; overflow is rejected.
+`readInt()` reads one signed decimal integer from standard input. `argc()`
+returns the number of user arguments. `argInt(index)` converts an argument.
+Invalid input or arguments terminate with status 65.
 
 ## Output
 
-`print("text")` writes the text followed by one line feed. Output is
-deterministic.
+`print(value)` accepts `Int`, `Bool`, or `Text` and writes the value followed
+by one line feed. Statements run in source order.
 
-Each `print` call is a statement; statements run in source order. Semicolons
-are optional.
+## Targets
 
-Values may be bound with `let name = expression` and read later. A name must
-be defined before use. Bindings are immutable and evaluated at compile time.
+The compiler lowers one typed IR to C and invokes the host C toolchain for a
+native executable. WebAssembly lowers the same IR through freestanding C and
+uses the host interface in `tools/run-wasm.mjs`. Target claims require a
+passing hosted job for the exact revision.
 
-## Rejected input
+## Unsupported features
 
-Modules, runtime calls, loops, unsafe operations, and implicit conversions are
-not supported. The compiler rejects unsupported forms.
-
-## Native target
-
-The compiler targets Apple Silicon macOS. It asks Apple Clang to create
-an optimized ARM64 Mach-O executable. The generated executable does not need a
-Fleon runtime.
-
-## Stability promise
-
-The language is experimental; compatibility guarantees have not been defined.
+Recoverable errors, references, heap collections, user-facing unsafe code,
+and implicit conversions are not supported. The language remains experimental
+through the 0.x series.

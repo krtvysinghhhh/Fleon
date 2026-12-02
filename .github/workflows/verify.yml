@@ -7,7 +7,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked
+      - run: cargo test --locked && cargo build --release --locked
+      - run: python tests/test_runtime_backends.py
   language:
     strategy:
       matrix:
@@ -20,6 +21,7 @@ jobs:
           export FLEONC="$PWD/target/release/fleonc"
           python3 tools/verify_generated.py "$FLEONC"
           python3 tests/test_packages.py
+          python3 tests/test_runtime_backends.py
           python3 tools/fleon.py test tests/language --backend eval
           python3 tools/fleon.py test tests/language --backend wasm
           if [ "$(uname -sm)" = "Darwin arm64" ]; then

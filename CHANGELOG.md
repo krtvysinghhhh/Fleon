@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Unified parsing, semantic analysis, evaluation, native compilation, and
+  WebAssembly around a shared typed IR.
+- Made runtime compilation the default on macOS, Linux, and Windows hosts.
+- Added cross-backend runtime input, recursion, control-flow, failure, and
+  source-location conformance checks.
+- Added constant folding and dead-branch removal with fault-preservation tests.
+- Added debug builds with Fleon source mappings and inspectable locals.
+
 - Added block-local bindings and conditional returns to compile-time functions.
 - Added a bundled integer math module and native repeated-literal pooling.
 - Added a native size benchmark, generated regression checks, CI configuration

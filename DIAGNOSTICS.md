@@ -18,8 +18,9 @@ Fleon diagnostics are written for the person fixing the program.
 | Unsupported statement | State the one supported `print("text")` form. |
 | Unsafe literal content | Explain that quote, backslash, and newline characters are not accepted yet. |
 
-## v0.0.3 additions
+## Source locations
 
-Syntax diagnostics include a deterministic zero-based UTF-8 byte offset, in
-the form `at byte N: message`. Line/column presentation, error codes, and
-suggestions remain future work.
+Internal diagnostics use deterministic zero-based UTF-8 byte offsets. Compiler
+entry points translate these into the original canonical file path plus
+one-based line and Unicode-scalar column, including errors in imported files.
+Stable error codes and suggestions remain future work.

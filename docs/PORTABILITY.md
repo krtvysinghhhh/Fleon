@@ -1,26 +1,24 @@
-# Native targets
+# Native and WebAssembly targets
 
-The static frontend resolves a program to UTF-8 output at compile time. On
-Linux x86-64 and AArch64, Fleon emits assembly for the host ABI and invokes
-the system C compiler driver to assemble and link it with libc. On Windows
-x86-64 it emits C and invokes Clang with the Windows SDK and C runtime.
-Use `CC` to override the compiler executable. The override takes an
-executable name or path, without shell options. Linkers and platform libraries
-must already be installed. Windows uses binary stdout mode to retain LF bytes
-in redirected output.
+Fleon uses one typed IR for native and WebAssembly execution. Native builds
+lower the IR to checked C and invoke the host C compiler. WebAssembly builds
+use freestanding C, the Rust toolchain's `wasm-ld`, and the host functions in
+`tools/run-wasm.mjs`.
 
-```sh
-cargo test --test portable
-cargo build --release
-```
+Hosted verification decides target status for an exact commit. The workflow
+executes runtime input, functions, recursion, mutable variables, branches,
+loops, short-circuit logic, runtime text, and defined failures on:
 
-On each supported host the integration test builds twice into a directory
-whose name contains spaces, checks the executable format and machine ID,
-executes it and compares exact output. It also checks a failed compilation
-preserves the last executable. Use the hosted results for the exact revision
-to establish execution coverage. Compiling the Rust driver on a different
-host does not verify the generated executable.
+- macOS ARM64 native and WebAssembly under Node
+- Linux x86-64 native and WebAssembly under Node
+- Windows x86-64 native and WebAssembly under Node
 
-Host-native code generation here covers static Fleon programs. The experimental
-runtime ARM64 macOS backend has a separate test and support boundary. Use an
-explicit `-o program.exe` on Windows.
+ARM64 Linux has a compatible hosted-C design but has no hardware or emulator
+execution gate. ARM64 Windows, RISC-V, embedded, and freestanding native
+targets are unverified. WebAssembly currently requires the documented Node
+host. Use `CC`, `WASM_CC`, or `WASM_LD` to select compatible toolchain
+executables. These variables accept executable paths without shell options.
+
+Debug builds use `fleonc debug source.fl -o program`. On macOS, the compiler
+also creates a sibling dSYM. The debugger test stops on a Fleon source line
+and reads a renamed Fleon local.
