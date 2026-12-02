@@ -67,3 +67,29 @@ fn clamp_reads_each_input_after_linking() {
     }
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn branches_skip_input_and_loops_call_recursive_functions() {
+    let dir = std::env::temp_dir().join(format!("fleon-flow-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let binary = dir.join("flow");
+    let compiler = env!("CARGO_BIN_EXE_fleonc");
+    assert!(
+        Command::new(compiler)
+            .args(["runtime", "examples/runtime-flow.fl", "-o"])
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let run = Command::new(&binary)
+        .arg("9")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+    assert_eq!(run.stdout, b"24\n");
+    let invalid = Command::new(&binary).arg("bad").output().unwrap();
+    assert_eq!(invalid.status.code(), Some(65));
+    fs::remove_dir_all(dir).unwrap();
+}

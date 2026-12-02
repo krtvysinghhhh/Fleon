@@ -1,5 +1,21 @@
 # Fleon engineering roadmap
 
+## Runtime checkpoint
+
+At [ebe3486](https://github.com/krtvysinghhhh/Fleon/commit/ebe3486), the
+[Linux, Windows and macOS verification jobs passed](https://github.com/krtvysinghhhh/Fleon/actions/runs/46820470938).
+Milestones 1, 3, 4 and 9 have an experimental native implementation in
+`src/runtime.rs`. The runtime path checks unused functions and supports
+integer input, arguments, recursion, mutable locals, loops and short-circuit
+conditions. The executed stdin acceptance case is in `tests/runtime.rs`.
+Module diagnostics still use flattened byte positions. Linux and Windows
+execute static-output programs under `tests/portable.rs`. General runtime
+execution on those hosts and WebAssembly remains open. Local package locks
+now compile verified snapshots. Optional suggestion validation is documented
+in `docs/ASSIST.md`; real-provider integration is unverified.
+
+## Original baseline
+
 The table records evidence at [5452e33](https://github.com/krtvysinghhhh/Fleon/commit/5452e33fbae79c46974ca45481619f6feeea9ac5). Its [hosted verification succeeded](https://github.com/krtvysinghhhh/Fleon/actions/runs/46672198110). Use [ENGINEERING.md](ENGINEERING.md) for reproduction commands, measurement conditions and the compiler pipeline. A passing run covers only the behaviors its tests exercise. Open rows have no implementation checkpoint or acceptance CI result. A dependency ID identifies prerequisite work. Unless explicitly listed, no external blocker is known.
 
 | ID and milestone | Status | Depends on | Existing evidence and next acceptance gate |

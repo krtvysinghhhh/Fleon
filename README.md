@@ -68,9 +68,22 @@ No performance comparison has been established.
 
 ## Current limitations
 
-This is an early language prototype. Functions support local bindings and conditionals and
-execute at compile time. It requires Apple Silicon macOS and Apple Clang. It
-does not yet have a memory model, standard library, package manager, or cross-platform support.
+On Apple Silicon macOS, the experimental runtime compiler reads stdin and
+program arguments after launch. It checks function bodies and emits ARM64
+instructions for typed calls, recursion, mutable locals and branches.
+
+```sh
+target/release/fleonc runtime examples/runtime-clamp.fl -o clamp
+echo 13 | ./clamp
+target/release/fleonc runtime examples/runtime-flow.fl -o flow
+./flow 9
+```
+
+These examples print 13 and 24. Standard input and argument conversion
+errors exit with status 65. Checked integer arithmetic faults exit with
+status 66. The runtime accepts up to eight parameters per function.
+The evaluator and WebAssembly commands retain compile-time execution.
+See [native targets](docs/PORTABILITY.md) and [roadmap](ROADMAP.md) for coverage.
 
 ## License
 

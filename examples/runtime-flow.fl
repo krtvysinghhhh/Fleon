@@ -1,0 +1,15 @@
+fn factorial(n: Int) -> Int {
+    if n <= 1 { return 1 }
+    return n * factorial(n - 1)
+}
+fn main() {
+    var total = 0
+    for i in range(0, argInt(0)) {
+        if i == 2 { continue }
+        if i == 5 { break }
+        total = total + i
+    }
+    while total < 10 { total = total + 1 }
+    if argc() == 1 || readInt() > 0 { print(factorial(total - 6)) }
+    if false && readInt() > 0 { print(99) }
+}
