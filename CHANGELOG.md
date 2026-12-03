@@ -13,6 +13,9 @@
 - Added a Language Server Protocol service with compiler-backed unsaved-file
   diagnostics, workspace symbols and editing/navigation features, plus a VS
   Code client and syntax grammar.
+- Added deterministic source-release archives, a source-inventory SBOM,
+  provenance metadata, checksums, rebuild tests, and deterministic mutation
+  testing in hosted verification.
 
 - Unified parsing, semantic analysis, evaluation, native compilation, and
   WebAssembly around a shared typed IR.

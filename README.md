@@ -71,6 +71,11 @@ documents plus completion, hover, navigation, references, rename, symbols,
 workspace search, and formatting. A minimal VS Code client and Fleon syntax
 grammar are included under `editors/vscode`.
 
+The release process and its limits are documented in
+[docs/RELEASING.md](docs/RELEASING.md). `release/build.py` creates a
+deterministic source archive, source-inventory SBOM, provenance record, and
+checksum manifest from the committed tree.
+
 ```sh
 cargo test
 file hello

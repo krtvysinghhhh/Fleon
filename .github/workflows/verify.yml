@@ -24,7 +24,13 @@ jobs:
       - run: |
           export FLEONC="$PWD/target/release/fleonc"
           python3 tools/verify_generated.py "$FLEONC"
+          python3 tools/fuzz_source.py "$FLEONC"
+          python3 tests/test_formatter.py
+          python3 tests/test_runner.py
+          python3 tests/test_lsp.py
+          python3 tests/test_release.py
           python3 tests/test_packages.py
+          python3 tests/test_assist.py
           python3 tests/test_runtime_backends.py
           python3 tools/fleon.py test tests/language --backend eval
           python3 tools/fleon.py test tests/language --backend wasm
