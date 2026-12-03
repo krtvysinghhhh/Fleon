@@ -32,7 +32,9 @@ extern void fleon_init_args(int, char **);
 extern I fleon_read_int(void);
 extern I fleon_argc(void);
 extern I fleon_arg_int(I);
+extern void fleon_try_read_int(I *, I *);
 typedef struct { const unsigned char *data; Size size; } Text;
+typedef struct { I value; I error; } IntResult;
 static unsigned call_depth;
 static void enter(void) { if (call_depth >= 256) fleon_depth_fault(); ++call_depth; }
 static int same_text(Text a, Text b) {
@@ -54,6 +56,25 @@ static I mul(I a, I b) {
 #endif
 }
 static I quot(I a, I b) { if (!b || (a == F_MIN && b == -1)) fleon_fault(); return a/b; }
+static IntResult int_result(I value, I error) { IntResult r = {value,error}; return r; }
+static IntResult ok_int(I value) { return int_result(value,0); }
+static IntResult error_int(I code) { return int_result(0,code > 0 ? code : 1); }
+static IntResult try_read_int(void) { IntResult r; fleon_try_read_int(&r.value,&r.error); return r; }
+static IntResult try_add(I a, I b) { I c; return __builtin_add_overflow(a,b,&c) ? int_result(0,3) : ok_int(c); }
+static IntResult try_sub(I a, I b) { I c; return __builtin_sub_overflow(a,b,&c) ? int_result(0,3) : ok_int(c); }
+static IntResult try_mul(I a, I b) {
+#ifdef FLEON_WASM
+    if (a > 0 ? (b > F_MAX/a || b < F_MIN/a) :
+        a < 0 && (b < 0 ? a < F_MAX/b : b > 0 && a < F_MIN/b)) return int_result(0,3);
+    return ok_int(a*b);
+#else
+    I c; return __builtin_mul_overflow(a,b,&c) ? int_result(0,3) : ok_int(c);
+#endif
+}
+static IntResult try_quot(I a, I b) { return !b ? int_result(0,4) : a == F_MIN && b == -1 ? int_result(0,3) : ok_int(a/b); }
+static int is_ok(IntResult r) { return r.error == 0; }
+static I value_or(IntResult r, I fallback) { return is_ok(r) ? r.value : fallback; }
+static I error_code(IntResult r) { return r.error; }
 "#;
 
 fn ty(t: Type) -> &'static str {
@@ -61,6 +82,7 @@ fn ty(t: Type) -> &'static str {
         Type::Int => "I",
         Type::Bool => "int",
         Type::Text => "Text",
+        Type::IntResult => "IntResult",
     }
 }
 
@@ -132,6 +154,16 @@ impl Lower<'_> {
                     "readInt" => "fleon_read_int".into(),
                     "argInt" => "fleon_arg_int".into(),
                     "argc" => "fleon_argc".into(),
+                    "tryReadInt" => "try_read_int".into(),
+                    "okInt" => "ok_int".into(),
+                    "errorInt" => "error_int".into(),
+                    "tryAdd" => "try_add".into(),
+                    "trySub" => "try_sub".into(),
+                    "tryMul" => "try_mul".into(),
+                    "tryDiv" => "try_quot".into(),
+                    "isOk" => "is_ok".into(),
+                    "valueOr" => "value_or".into(),
+                    "errorCode" => "error_code".into(),
                     n => format!("fn_{n}"),
                 };
                 self.temp(e.ty, &format!("{name}({args})"))
@@ -198,6 +230,7 @@ impl Lower<'_> {
                         Type::Int => writeln!(self.c,"fleon_print_int({arg});"),
                         Type::Bool => writeln!(self.c,"fleon_print_text((const unsigned char *)({arg} ? \"true\" : \"false\"), {arg} ? 4 : 5);"),
                         Type::Text => writeln!(self.c,"fleon_print_text(({arg}).data, ({arg}).size);"),
+                        Type::IntResult => unreachable!("IntResult cannot be printed"),
                     }.unwrap();
                 }
                 Stmt::Return(e) => {

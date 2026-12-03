@@ -43,6 +43,7 @@ impl Cursor<'_> {
             "Int" => Ok(Type::Int),
             "Bool" => Ok(Type::Bool),
             "Text" => Ok(Type::Text),
+            "IntResult" => Ok(Type::IntResult),
             _ => Err(error(at, "unknown type")),
         }
     }
@@ -163,6 +164,14 @@ impl Body<'_> {
                 let (params, ty) = match n.as_str() {
                     "argInt" => (vec![Type::Int], Type::Int),
                     "readInt" | "argc" => (vec![], Type::Int),
+                    "tryReadInt" => (vec![], Type::IntResult),
+                    "okInt" | "errorInt" => (vec![Type::Int], Type::IntResult),
+                    "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
+                        (vec![Type::Int, Type::Int], Type::IntResult)
+                    }
+                    "isOk" => (vec![Type::IntResult], Type::Bool),
+                    "errorCode" => (vec![Type::IntResult], Type::Int),
+                    "valueOr" => (vec![Type::IntResult, Type::Int], Type::Int),
                     _ => {
                         let f = self
                             .funcs
@@ -249,6 +258,12 @@ impl Body<'_> {
                 Kind::BangEqual | Kind::EqualEqual => left.ty,
                 _ => Type::Int,
             };
+            if left.ty == Type::IntResult {
+                return Err(error(
+                    at,
+                    "IntResult must be handled with isOk, valueOr, or errorCode",
+                ));
+            }
             Self::check(&left, expected, "operand")?;
             Self::check(&right, expected, "operand")?;
             left = Expr {
@@ -312,6 +327,9 @@ impl Body<'_> {
             Kind::Print => {
                 self.c.need(Kind::LParen)?;
                 let value = self.expr(0)?;
+                if value.ty == Type::IntResult {
+                    return Err(error(value.at, "IntResult must be handled before printing"));
+                }
                 self.c.need(Kind::RParen)?;
                 Stmt::Print(value)
             }
@@ -404,7 +422,23 @@ pub fn parse(source: &str) -> Result<Program> {
         let decl_at = c.tokens[c.i].at;
         let main = c.eat(&Kind::Main);
         let name = if main { "main".to_owned() } else { c.name()? };
-        if matches!(name.as_str(), "readInt" | "argc" | "argInt") || funcs.contains_key(&name) {
+        if matches!(
+            name.as_str(),
+            "readInt"
+                | "argc"
+                | "argInt"
+                | "tryReadInt"
+                | "okInt"
+                | "errorInt"
+                | "tryAdd"
+                | "trySub"
+                | "tryMul"
+                | "tryDiv"
+                | "isOk"
+                | "valueOr"
+                | "errorCode"
+        ) || funcs.contains_key(&name)
+        {
             return Err(error(decl_at, "duplicate function or reserved function"));
         }
         let mut params = Vec::new();

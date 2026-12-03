@@ -5,7 +5,9 @@
 A program contains one `fn main() { ... }` entry point. Before `main`, declare
 functions with typed parameters and a return type, such as
 `fn double(value: Int) -> Int { return value * 2 }`. Supported types are
-`Int`, `Bool`, and `Text`. Omitted annotations default to `Int`.
+`Int`, `Bool`, `Text`, and `IntResult`. Omitted annotations default to `Int`.
+`IntResult` is an opaque result value: it cannot be printed or used with
+operators directly.
 
 Functions execute at runtime and support positional arguments, recursion,
 immutable `let`, mutable `var`, assignments, early returns, and nested blocks.
@@ -42,6 +44,15 @@ and `continue` affect the nearest loop.
 returns the number of user arguments. `argInt(index)` converts an argument.
 Invalid input or arguments terminate with status 65.
 
+`tryReadInt()` returns an `IntResult` instead of terminating. Invalid syntax
+or range is error code 2 and consumes the rest of that input line, allowing a
+later call to continue; end of input is code 1. `tryAdd`, `trySub`, and
+`tryMul` return code 3 on overflow. `tryDiv` returns code 4 for division by
+zero and code 3 for overflow. `isOk(result)`, `valueOr(result, fallback)`, and
+`errorCode(result)` inspect a result. `okInt(value)` and `errorInt(code)`
+construct results. These operations do not yet provide general user-defined
+result types or automatic propagation.
+
 ## Output
 
 `print(value)` accepts `Int`, `Bool`, or `Text` and writes the value followed
@@ -56,6 +67,6 @@ passing hosted job for the exact revision.
 
 ## Unsupported features
 
-Recoverable errors, references, heap collections, user-facing unsafe code,
-and implicit conversions are not supported. The language remains experimental
-through the 0.x series.
+General recoverable error types and propagation, references, heap collections,
+user-facing unsafe code, and implicit conversions are not supported. The
+language remains experimental through the 0.x series.

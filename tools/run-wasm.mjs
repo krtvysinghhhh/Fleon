@@ -15,26 +15,45 @@ function fail(status, message) {
   writeSync(2, `fleon: ${message}\n`);
   process.exit(status);
 }
-function input() {
+function tryInput() {
   let c = byte();
   while (c === 32 || c === 9) c = byte();
+  if (c === -1) return [0n, 1n];
   const neg = c === 45;
   if (neg || c === 43) c = byte();
-  if (c < 48 || c > 57) fail(65, "expected integer");
+  if (c < 48 || c > 57) {
+    while (c !== 10 && c !== -1) c = byte();
+    return [0n, 2n];
+  }
   let n = 0n;
   const max = neg ? 1n << 63n : (1n << 63n) - 1n;
+  let invalid = false;
   do {
     n = n * 10n + BigInt(c - 48);
-    if (n > max) fail(65, "integer out of range");
+    if (n > max) invalid = true;
     c = byte();
   } while (c >= 48 && c <= 57);
   while (c === 32 || c === 9 || c === 13) c = byte();
-  if (c !== 10 && c !== -1) fail(65, "expected end of line");
-  return neg ? -n : n;
+  if (c !== 10 && c !== -1) {
+    invalid = true;
+    while (c !== 10 && c !== -1) c = byte();
+  }
+  return invalid ? [0n, 2n] : [neg ? -n : n, 0n];
+}
+function input() {
+  const [value, error] = tryInput();
+  if (error) fail(65, "expected a signed 64-bit decimal integer on stdin");
+  return value;
 }
 const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), { env: {
   write(p,n) { process.stdout.write(Buffer.from(instance.exports.memory.buffer,p,n)); },
   fleon_read_int: input,
+  fleon_try_read_int(valuePointer, errorPointer) {
+    const [value, error] = tryInput();
+    const memory = new DataView(instance.exports.memory.buffer);
+    memory.setBigInt64(valuePointer, value, true);
+    memory.setBigInt64(errorPointer, error, true);
+  },
   fleon_argc: () => BigInt(args.length),
   fleon_arg_int(index) {
     const s = args[Number(index)];

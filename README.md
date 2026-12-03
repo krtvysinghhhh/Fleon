@@ -30,6 +30,8 @@ cargo build --release
 For a conditional example, compile `examples/conditions.fl`; it prints `B`.
 `examples/runtime-flow.fl` demonstrates typed runtime functions, recursion,
 arguments, mutable locals, loops, and short-circuit conditions.
+`examples/recover-input.fl` demonstrates retrying after invalid input with a
+typed `IntResult`.
 
 ### Verify
 
@@ -82,10 +84,12 @@ target/release/fleonc examples/runtime-flow.fl -o flow
 ```
 
 These examples print 13 and 24. Standard input and argument conversion
-errors exit with status 65. Checked integer arithmetic faults exit with
-status 66. `fleonc debug` creates an unoptimized native binary with source
-mappings and inspectable locals. Recoverable errors, heap collections, a
-memory model, and user-facing FFI remain unsupported.
+errors exit with status 65. The `tryReadInt` and checked `try*` arithmetic APIs
+instead return an inspectable `IntResult`. Other checked integer arithmetic
+faults exit with status 66. `fleonc debug` creates an unoptimized native binary
+with source mappings and inspectable locals. General result types and
+propagation, heap collections, a memory model, and user-facing FFI remain
+unsupported.
 See [native targets](docs/PORTABILITY.md) and [roadmap](ROADMAP.md) for coverage.
 
 ## License

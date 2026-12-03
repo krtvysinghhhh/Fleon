@@ -221,6 +221,7 @@ enum Type {
     Int,
     Bool,
     Text,
+    IntResult,
 }
 impl Type {
     fn label(self) -> &'static str {
@@ -228,6 +229,7 @@ impl Type {
             Self::Int => "Int",
             Self::Bool => "Bool",
             Self::Text => "Text",
+            Self::IntResult => "IntResult",
         }
     }
 }

@@ -11,6 +11,7 @@ enum Value<'a> {
     Int(i64),
     Bool(bool),
     Text(&'a str),
+    IntResult { value: i64, error: i64 },
 }
 impl Value<'_> {
     fn int(self) -> i64 {
@@ -23,6 +24,12 @@ impl Value<'_> {
         match self {
             Self::Bool(b) => b,
             _ => unreachable!("typed boolean expression"),
+        }
+    }
+    fn result(self) -> (i64, i64) {
+        match self {
+            Self::IntResult { value, error } => (value, error),
+            _ => unreachable!("typed IntResult expression"),
         }
     }
 }
@@ -72,6 +79,47 @@ impl<'a> Eval<'a> {
                 }
                 if name == "argc" {
                     return Ok(Value::Int(0));
+                }
+                let integer = |n: usize| values[n].int();
+                let result = |value, error| Value::IntResult { value, error };
+                match name.as_str() {
+                    "tryReadInt" => {
+                        return Err(error(e.at, "runtime input requires an executable"));
+                    }
+                    "okInt" => return Ok(result(integer(0), 0)),
+                    "errorInt" => return Ok(result(0, integer(0).max(1))),
+                    "tryAdd" => {
+                        return Ok(integer(0)
+                            .checked_add(integer(1))
+                            .map_or(result(0, 3), |n| result(n, 0)));
+                    }
+                    "trySub" => {
+                        return Ok(integer(0)
+                            .checked_sub(integer(1))
+                            .map_or(result(0, 3), |n| result(n, 0)));
+                    }
+                    "tryMul" => {
+                        return Ok(integer(0)
+                            .checked_mul(integer(1))
+                            .map_or(result(0, 3), |n| result(n, 0)));
+                    }
+                    "tryDiv" => {
+                        let divisor = integer(1);
+                        return Ok(if divisor == 0 {
+                            result(0, 4)
+                        } else {
+                            integer(0)
+                                .checked_div(divisor)
+                                .map_or(result(0, 3), |n| result(n, 0))
+                        });
+                    }
+                    "isOk" => return Ok(Value::Bool(values[0].result().1 == 0)),
+                    "valueOr" => {
+                        let (value, code) = values[0].result();
+                        return Ok(Value::Int(if code == 0 { value } else { integer(1) }));
+                    }
+                    "errorCode" => return Ok(Value::Int(values[0].result().1)),
+                    _ => {}
                 }
                 let f = self
                     .functions
@@ -151,6 +199,7 @@ impl<'a> Eval<'a> {
                         Value::Int(n) => Output::Number(n),
                         Value::Bool(b) => Output::Bool(b),
                         Value::Text(s) => Output::Text(s.to_owned()),
+                        Value::IntResult { .. } => unreachable!("IntResult cannot be printed"),
                     });
                 }
                 Stmt::Return(e) => return Ok(Flow::Return(self.expr(e, slots, depth + 1)?)),

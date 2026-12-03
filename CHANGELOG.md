@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added an opaque `IntResult` type with recoverable standard-input and checked
+  arithmetic operations across native and WebAssembly runtimes.
+- Added runtime conformance coverage for retrying after malformed and
+  out-of-range input without restarting the program.
+
 - Unified parsing, semantic analysis, evaluation, native compilation, and
   WebAssembly around a shared typed IR.
 - Made runtime compilation the default on macOS, Linux, and Windows hosts.

@@ -9,6 +9,10 @@ static void invalid_input(void) {
     exit(65);
 }
 
+static void discard_line(int c) {
+    while (c != '\n' && c != EOF) c = getchar();
+}
+
 /* argv and its strings remain owned by the process for the lifetime of main. */
 static int argument_count;
 static char **arguments;
@@ -36,22 +40,50 @@ int64_t fleon_arg_int(int64_t index) {
     exit(65);
 }
 
-/* One integer per line. Accumulate an unsigned magnitude so INT64_MIN fits. */
-int64_t fleon_read_int(void) {
+/* Recoverable input errors: 1 means EOF/I/O; 2 means invalid or out of range. */
+void fleon_try_read_int(int64_t *value, int64_t *error) {
     int c = getchar();
     while (c == ' ' || c == '\t') c = getchar();
+    if (c == EOF) {
+        *value = 0;
+        *error = 1;
+        return;
+    }
     int negative = c == '-';
     if (negative || c == '+') c = getchar();
-    if (c < '0' || c > '9') invalid_input();
+    if (c < '0' || c > '9') {
+        discard_line(c);
+        *value = 0;
+        *error = 2;
+        return;
+    }
     uint64_t n = 0, limit = (uint64_t)INT64_MAX + negative;
     do {
         unsigned digit = (unsigned)(c - '0');
-        if (n > (limit - digit) / 10) invalid_input();
+        if (n > (limit - digit) / 10) {
+            discard_line(c);
+            *value = 0;
+            *error = 2;
+            return;
+        }
         n = n * 10 + digit;
         c = getchar();
     } while (c >= '0' && c <= '9');
     while (c == ' ' || c == '\t' || c == '\r') c = getchar();
-    if ((c != '\n' && c != EOF) || ferror(stdin)) invalid_input();
-    if (negative && n == limit) return INT64_MIN;
-    return negative ? -(int64_t)n : (int64_t)n;
+    if ((c != '\n' && c != EOF) || ferror(stdin)) {
+        discard_line(c);
+        *value = 0;
+        *error = 2;
+        return;
+    }
+    *value = negative && n == limit ? INT64_MIN : negative ? -(int64_t)n : (int64_t)n;
+    *error = 0;
+}
+
+/* One integer per line. Preserve the original fail-fast API. */
+int64_t fleon_read_int(void) {
+    int64_t value, error;
+    fleon_try_read_int(&value, &error);
+    if (error) invalid_input();
+    return value;
 }
