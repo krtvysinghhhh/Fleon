@@ -6,6 +6,10 @@
   arithmetic operations across native and WebAssembly runtimes.
 - Added runtime conformance coverage for retrying after malformed and
   out-of-range input without restarting the program.
+- Added exact-version local dependencies, transitive manifest locking, and
+  dependency-cycle diagnostics to the package tool.
+- Added filtered, parallel, timeout-bounded test execution and formatter
+  idempotence and behavior-preservation tests.
 
 - Unified parsing, semantic analysis, evaluation, native compilation, and
   WebAssembly around a shared typed IR.

@@ -19,7 +19,8 @@ class Packages(unittest.TestCase):
         self.manifest = self.root / "Fleon.toml"
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, REPO / "tools/fleon.py", *args, self.manifest],
+        return subprocess.run([sys.executable, REPO / "tools/fleon.py", "--compiler",
+                               REPO / "target/release/fleonc", *args, self.manifest],
                               capture_output=True, text=True)
 
     def test_deterministic_lock_and_drift(self):
@@ -39,6 +40,22 @@ class Packages(unittest.TestCase):
         with self.manifest.open("a") as f:
             f.write('outside = ".."\n')
         self.assertIn("outside package", self.cli("lock").stderr)
+
+    def test_versioned_transitive_dependencies_and_cycles(self):
+        math = self.root / "math/Fleon.toml"
+        math.write_text('[package]\nname = "math"\nversion = "1.2.3"\nentry = "math.fl"\n')
+        self.manifest.write_text('[package]\nname = "answer"\nversion = "0.1.0"\nentry = "main.fl"\n'
+                                 '[dependencies]\nmath = { path = "math", version = "=1.2.3" }\n')
+        locked = self.cli("lock")
+        self.assertEqual(locked.returncode, 0, locked.stderr)
+        built = self.cli("build", "--locked")
+        self.assertEqual(built.returncode, 0, built.stderr)
+        self.manifest.write_text(self.manifest.read_text().replace("1.2.3", "1.2.4"))
+        self.assertIn("version mismatch", self.cli("lock").stderr)
+        self.manifest.write_text(self.manifest.read_text().replace("1.2.4", "1.2.3"))
+        with math.open("a") as file:
+            file.write('[dependencies]\nroot = { path = "..", version = "0.1.0" }\n')
+        self.assertIn("dependency cycle", self.cli("lock").stderr)
 
     @unittest.skipUnless(os.name == "posix", "requires unprivileged symlinks")
     def test_symlink_guards(self):

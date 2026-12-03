@@ -46,19 +46,23 @@ Project tools require Python 3.11+. After building, set
 
 ```sh
 python3 tools/fleon.py fmt --check tests/language/project/main.fl
-python3 tools/fleon.py test tests/language --backend wasm
+python3 tools/fleon.py test tests/language --backend wasm --jobs 4
 python3 tools/fleon.py lock tests/language/project/Fleon.toml
 python3 tools/fleon.py build --locked tests/language/project/Fleon.toml
 python3 tools/fleon.py verify-build tests/language/project/main.fl
 ```
 
-The formatter normalizes line indentation and trailing whitespace. The test
-runner compares a Fleon program against its sibling `.out` file or checks a
-diagnostic substring from a sibling `.err` file. Supported test backends are
-`eval`, `native`, and `wasm`. Hosted CI verifies native execution on its named
-macOS, Linux, and Windows runners.
-Packages use local source directories. Commit the manifest, sources and lock
-file together. The lock covers project sources and declared dependency sources.
+The formatter normalizes line indentation and trailing whitespace and is
+checked for idempotence and behavior preservation. The test runner compares a
+Fleon program against its sibling `.out` file or checks a diagnostic substring
+from a sibling `.err` file. It supports `--filter`, bounded parallel `--jobs`,
+per-process `--timeout`, and the `eval`, `native`, and `wasm` backends. Hosted
+CI verifies native execution on its named macOS, Linux, and Windows runners.
+Packages use confined local source directories. Dependencies may use a legacy
+path string or `{ path = "directory", version = "=1.2.3" }`; only exact
+semantic versions are currently accepted. Commit the manifest, sources and
+lock file together. The lock recursively covers project and dependency sources
+and manifests, and dependency cycles are rejected.
 The reproducibility command compares two builds on the same machine and toolchain.
 
 ```sh
