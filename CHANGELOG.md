@@ -10,6 +10,9 @@
   dependency-cycle diagnostics to the package tool.
 - Added filtered, parallel, timeout-bounded test execution and formatter
   idempotence and behavior-preservation tests.
+- Added a Language Server Protocol service with compiler-backed unsaved-file
+  diagnostics, workspace symbols and editing/navigation features, plus a VS
+  Code client and syntax grammar.
 
 - Unified parsing, semantic analysis, evaluation, native compilation, and
   WebAssembly around a shared typed IR.

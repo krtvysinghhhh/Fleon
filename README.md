@@ -65,6 +65,12 @@ lock file together. The lock recursively covers project and dependency sources
 and manifests, and dependency cycles are rejected.
 The reproducibility command compares two builds on the same machine and toolchain.
 
+Editor integration is documented in [docs/EDITOR.md](docs/EDITOR.md). The
+dependency-free language server provides compiler diagnostics for unsaved
+documents plus completion, hover, navigation, references, rename, symbols,
+workspace search, and formatting. A minimal VS Code client and Fleon syntax
+grammar are included under `editors/vscode`.
+
 ```sh
 cargo test
 file hello
