@@ -70,7 +70,7 @@ impl<'a> Eval<'a> {
     fn expr(
         &mut self,
         e: &'a Expr,
-        slots: &[Option<Value<'a>>],
+        slots: &mut [Option<Value<'a>>],
         depth: usize,
     ) -> Result<Value<'a>> {
         self.tick(depth, e.at)?;
@@ -80,6 +80,7 @@ impl<'a> Eval<'a> {
             ExprKind::Text(s) => Value::Text(s),
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Local(i) => slots[*i].clone().expect("initialized binding"),
+            ExprKind::MoveLocal(i) => slots[*i].take().expect("available owned binding"),
             ExprKind::Call(name, args) => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {

@@ -1,5 +1,5 @@
 use super::{Kind, Token, Type, error, lex};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 type Result<T> = std::result::Result<T, String>;
 struct Cursor<'a> {
@@ -107,6 +107,7 @@ pub enum ExprKind {
     Bool(bool),
     Text(String),
     Local(usize),
+    MoveLocal(usize),
     Call(String, Vec<Expr>),
     Unary(Kind, Box<Expr>),
     Binary(Kind, Box<Expr>, Box<Expr>),
@@ -121,6 +122,7 @@ struct Body<'a> {
     result: Option<Type>,
     loops: usize,
     nesting: usize,
+    moved: HashSet<usize>,
 }
 impl Body<'_> {
     fn bind(&mut self, n: String, t: Type, mutable: bool) -> Result<usize> {
@@ -176,28 +178,28 @@ impl Body<'_> {
             }
             Kind::Name(n) if self.c.eat(&Kind::LParen) => {
                 let polymorphic_result = matches!(n.as_str(), "isOk" | "errorCode");
-                let (params, ty) = match n.as_str() {
-                    "argInt" => (vec![Type::Int], Type::Int),
-                    "readInt" | "argc" => (vec![], Type::Int),
-                    "tryReadInt" => (vec![], Type::IntResult),
-                    "okInt" | "errorInt" => (vec![Type::Int], Type::IntResult),
+                let (params, ty, user_call) = match n.as_str() {
+                    "argInt" => (vec![Type::Int], Type::Int, false),
+                    "readInt" | "argc" => (vec![], Type::Int, false),
+                    "tryReadInt" => (vec![], Type::IntResult, false),
+                    "okInt" | "errorInt" => (vec![Type::Int], Type::IntResult, false),
                     "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
-                        (vec![Type::Int, Type::Int], Type::IntResult)
+                        (vec![Type::Int, Type::Int], Type::IntResult, false)
                     }
-                    "isOk" => (vec![], Type::Bool),
-                    "errorCode" => (vec![], Type::Int),
-                    "valueOr" => (vec![Type::IntResult, Type::Int], Type::Int),
-                    "bufferNew" => (vec![Type::Int], Type::BufferResult),
-                    "bufferError" => (vec![Type::Int], Type::BufferResult),
-                    "bufferPush" => (vec![Type::BufferResult, Type::Int], Type::IntResult),
-                    "bufferLen" => (vec![Type::BufferResult], Type::Int),
-                    "bufferGet" => (vec![Type::BufferResult, Type::Int], Type::IntResult),
+                    "isOk" => (vec![], Type::Bool, false),
+                    "errorCode" => (vec![], Type::Int, false),
+                    "valueOr" => (vec![Type::IntResult, Type::Int], Type::Int, false),
+                    "bufferNew" => (vec![Type::Int], Type::BufferResult, false),
+                    "bufferError" => (vec![Type::Int], Type::BufferResult, false),
+                    "bufferPush" => (vec![Type::BufferResult, Type::Int], Type::IntResult, false),
+                    "bufferLen" => (vec![Type::BufferResult], Type::Int, false),
+                    "bufferGet" => (vec![Type::BufferResult, Type::Int], Type::IntResult, false),
                     _ => {
                         let f = self
                             .funcs
                             .get(&n)
                             .ok_or_else(|| error(at, &format!("unknown function `{n}`")))?;
-                        (f.params.iter().map(|(_, t)| *t).collect(), f.ret)
+                        (f.params.iter().map(|(_, t)| *t).collect(), f.ret, true)
                     }
                 };
                 let mut args = Vec::new();
@@ -253,6 +255,28 @@ impl Body<'_> {
                         ));
                     }
                 }
+                if user_call {
+                    for (arg, parameter) in args.iter_mut().zip(&params) {
+                        if parameter.owns_resources() {
+                            if self.loops > 0 {
+                                return Err(error(
+                                    arg.at,
+                                    "owned moves inside loops are not supported yet",
+                                ));
+                            }
+                            let ExprKind::Local(slot) = arg.kind else {
+                                return Err(error(
+                                    arg.at,
+                                    "owned arguments must be local bindings",
+                                ));
+                            };
+                            if !self.moved.insert(slot) {
+                                return Err(error(arg.at, "use of moved owned value"));
+                            }
+                            arg.kind = ExprKind::MoveLocal(slot);
+                        }
+                    }
+                }
                 (ty, ExprKind::Call(n, args))
             }
             Kind::Name(n) => {
@@ -260,6 +284,9 @@ impl Body<'_> {
                     .names
                     .get(&n)
                     .ok_or_else(|| error(at, &format!("unknown name `{n}`")))?;
+                if self.moved.contains(&slot) {
+                    return Err(error(at, "use of moved owned value"));
+                }
                 (self.locals[slot], ExprKind::Local(slot))
             }
             Kind::Bang | Kind::Minus | Kind::Plus => {
@@ -542,9 +569,6 @@ pub fn parse(source: &str) -> Result<Program> {
                     Type::Int
                 };
                 params.push((n, t));
-                if t.owns_resources() {
-                    return Err(c.err("owned parameters are not supported yet; return ownership from a function instead"));
-                }
                 if params.len() > 8 {
                     return Err(c.err("runtime supports up to eight parameters"));
                 }
@@ -606,6 +630,7 @@ pub fn parse(source: &str) -> Result<Program> {
             result,
             loops: 0,
             nesting: 0,
+            moved: HashSet::new(),
         };
         for (p, t) in &f.params {
             b.bind(p.clone(), *t, false)?;

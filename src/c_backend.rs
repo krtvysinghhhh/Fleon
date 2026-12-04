@@ -186,6 +186,7 @@ impl Lower<'_> {
                 format!("((Text){{(const unsigned char *)\"{lit}\",{}}})", s.len())
             }
             Local(n) => format!("v{n}"),
+            MoveLocal(n) => format!("take_buffer(&v{n})"),
             Call(n, args) => {
                 let lowered = args.iter().map(|a| self.expr(a)).collect::<Vec<_>>();
                 let args_text = lowered.join(",");

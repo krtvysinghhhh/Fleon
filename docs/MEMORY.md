@@ -3,8 +3,9 @@
 Fleon's first enforced ownership boundary covers `Result<Buffer, Int>`.
 `Int`, `Bool`, immutable literal `Text`, and integer results are copyable.
 A successful buffer result uniquely owns its allocation. Direct copies,
-reassignment, ordinary user-function parameters, comparison, and printing are
-compile-time errors. Returning a buffer result transfers its ownership.
+reassignment, comparison, and printing are compile-time errors. Passing one to
+an owned user-function parameter or returning one transfers ownership; the
+source becomes moved and any later use is a compile-time error.
 
 `bufferLen` and `bufferGet` borrow without changing ownership. `bufferPush`
 requires a mutable binding and mutates through a compiler-recognized exclusive
@@ -29,8 +30,8 @@ injects allocation failure after the requested number of successful
 allocations.
 
 This is not yet a complete language-wide memory-safety claim. `Buffer` is the
-only exposed owning heap type. Move parameters, user-defined structs, general
+only exposed owning heap type. Borrowed parameters, user-defined structs, general
 references, nested owned collections, recursive values, closures, and FFI are
 outside this verified boundary. The compiler conservatively rejects `break` or
-`continue` in functions with live owned locals until cleanup is encoded on
-those control-flow edges.
+`continue` in functions with live owned locals and rejects ownership moves
+inside loops until cleanup and loop-carried state are encoded on those edges.

@@ -66,10 +66,33 @@ class MemoryBackends(unittest.TestCase):
                 run = self.execute(backend, output)
                 self.assertEqual((run.returncode, run.stdout), (0, b"1999000\n"), run.stderr)
 
+    def test_owned_argument_moves_into_callee(self):
+        source = """fn make() -> Result<Buffer, Int> {
+    var values = bufferNew(1)
+    let pushed = bufferPush(values, 9)
+    return values
+}
+fn consume(values: Result<Buffer, Int>) -> Int { return bufferLen(values) }
+fn main() {
+    let values = make()
+    print(consume(values))
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "move.fl"
+            path.write_text(source)
+            for backend in ("native", "wasm"):
+                output = directory / ("move.wasm" if backend == "wasm" else "move")
+                self.compile(path, backend, output)
+                run = self.execute(backend, output)
+                self.assertEqual((run.returncode, run.stdout), (0, b"1\n"), run.stderr)
+
     def test_owned_copy_and_invalid_mutation_are_rejected(self):
         cases = {
             "copy": "fn main() { let a = bufferNew(1) let b = a }",
-            "parameter": "fn use(a: Result<Buffer, Int>) -> Int { return 1 } fn main() {}",
+            "use_after_move": """fn use(a: Result<Buffer, Int>) -> Int { return bufferLen(a) }
+fn main() { let a = bufferNew(1) let n = use(a) print(bufferLen(a)) }""",
             "immutable": "fn main() { let a = bufferNew(1) print(valueOr(bufferPush(a, 1), 0)) }",
         }
         for name, source in cases.items():

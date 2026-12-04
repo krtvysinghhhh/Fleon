@@ -62,11 +62,12 @@ binding may be extended with `bufferPush(bufferResult, value)`, which returns
 returns a recoverable integer result. Error code 5 means invalid or overflowing
 capacity, 6 means allocation failure, and 7 means an invalid index.
 
-Owned buffer results cannot be copied, reassigned, printed, compared, or passed
-as user-function parameters. Returning one transfers ownership to the caller.
-The compiler inserts destruction at scope and function exits, including early
-returns. These restrictions are intentional until general move parameters and
-references have complete ownership and lifetime analysis.
+Owned buffer results cannot be copied, reassigned, printed, or compared.
+Passing one to an owning user-function parameter moves it and later use by the
+caller is a compile-time error. Returning one transfers ownership to the
+caller. The compiler inserts destruction at scope and function exits,
+including early returns. Moves inside loops remain rejected until loop-carried
+ownership state is implemented.
 
 ## Output
 

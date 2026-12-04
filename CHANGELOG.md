@@ -10,6 +10,8 @@
 - Added native and WebAssembly tracked allocators, deterministic allocation
   failure injection, leak/double-release detection, 2,000-cycle cleanup stress,
   and generated-code AddressSanitizer/UndefinedBehaviorSanitizer coverage.
+- Added consuming owned parameters, generated move-and-clear lowering, callee
+  cleanup, and compile-time use-after-move diagnostics.
 
 - Added an opaque `IntResult` type with recoverable standard-input and checked
   arithmetic operations across native and WebAssembly runtimes.
