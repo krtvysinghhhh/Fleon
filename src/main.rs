@@ -222,6 +222,8 @@ enum Type {
     Bool,
     Text,
     IntResult,
+    Buffer,
+    BufferResult,
 }
 impl Type {
     fn label(self) -> &'static str {
@@ -230,7 +232,13 @@ impl Type {
             Self::Bool => "Bool",
             Self::Text => "Text",
             Self::IntResult => "IntResult",
+            Self::Buffer => "Buffer",
+            Self::BufferResult => "Result<Buffer, Int>",
         }
+    }
+
+    fn owns_resources(self) -> bool {
+        matches!(self, Self::Buffer | Self::BufferResult)
     }
 }
 #[derive(Clone, Debug, PartialEq)]

@@ -1,0 +1,26 @@
+fn collect(limit: Int) -> Result<Buffer, Int> {
+    var values = bufferNew(1)
+    if !isOk(values) {
+        return values
+    }
+    for value in range(0, limit) {
+        let pushed = bufferPush(values, value * 3)
+        if !isOk(pushed) {
+            return bufferError(errorCode(pushed))
+        }
+    }
+    return values
+}
+
+fn main() {
+    let values = collect(10)
+    if isOk(values) {
+        print(bufferLen(values))
+        print(valueOr(bufferGet(values, 9), -1))
+        let missing = bufferGet(values, 99)
+        print(errorCode(missing))
+    } else {
+        print(errorCode(values))
+    }
+    print(42)
+}

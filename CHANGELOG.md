@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added generic result type syntax for the first supported instantiations,
+  preserving `IntResult` as a compatibility alias.
+- Added a uniquely owned heap `Buffer` with checked growth, recoverable
+  allocation and bounds failures, return-value ownership transfer, and
+  compiler-inserted cleanup.
+- Added native and WebAssembly tracked allocators, deterministic allocation
+  failure injection, leak/double-release detection, 2,000-cycle cleanup stress,
+  and generated-code AddressSanitizer/UndefinedBehaviorSanitizer coverage.
+
 - Added an opaque `IntResult` type with recoverable standard-input and checked
   arithmetic operations across native and WebAssembly runtimes.
 - Added runtime conformance coverage for retrying after malformed and

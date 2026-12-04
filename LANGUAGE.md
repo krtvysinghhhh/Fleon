@@ -5,7 +5,9 @@
 A program contains one `fn main() { ... }` entry point. Before `main`, declare
 functions with typed parameters and a return type, such as
 `fn double(value: Int) -> Int { return value * 2 }`. Supported types are
-`Int`, `Bool`, `Text`, and `IntResult`. Omitted annotations default to `Int`.
+`Int`, `Bool`, `Text`, `Buffer`, `IntResult`, `Result<Int, Int>`, and
+`Result<Buffer, Int>`. `IntResult` remains a compatibility spelling for
+`Result<Int, Int>`. Omitted annotations default to `Int`.
 `IntResult` is an opaque result value: it cannot be printed or used with
 operators directly.
 
@@ -53,6 +55,19 @@ zero and code 3 for overflow. `isOk(result)`, `valueOr(result, fallback)`, and
 construct results. These operations do not yet provide general user-defined
 result types or automatic propagation.
 
+`Buffer` is the first heap-backed, uniquely owned runtime value. Programs
+obtain it inside `Result<Buffer, Int>` with `bufferNew(capacity)`. A mutable
+binding may be extended with `bufferPush(bufferResult, value)`, which returns
+`Result<Int, Int>`. `bufferLen` borrows the buffer result and `bufferGet`
+returns a recoverable integer result. Error code 5 means invalid or overflowing
+capacity, 6 means allocation failure, and 7 means an invalid index.
+
+Owned buffer results cannot be copied, reassigned, printed, compared, or passed
+as user-function parameters. Returning one transfers ownership to the caller.
+The compiler inserts destruction at scope and function exits, including early
+returns. These restrictions are intentional until general move parameters and
+references have complete ownership and lifetime analysis.
+
 ## Output
 
 `print(value)` accepts `Int`, `Bool`, or `Text` and writes the value followed
@@ -67,6 +82,6 @@ passing hosted job for the exact revision.
 
 ## Unsupported features
 
-General recoverable error types and propagation, references, heap collections,
+Arbitrary generic result instantiations and propagation, references, broader heap collections,
 user-facing unsafe code, and implicit conversions are not supported. The
 language remains experimental through the 0.x series.

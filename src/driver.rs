@@ -85,14 +85,18 @@ pub fn native(c: String, output: &Path, debug: bool) -> Result<(), String> {
                 .arg(&binary),
         )?;
     } else {
-        invoke(
-            Command::new(&compiler)
-                .arg("-O2")
-                .arg(&source)
-                .arg(&io)
-                .arg("-o")
-                .arg(&binary),
-        )?;
+        let mut command = Command::new(&compiler);
+        if env::var_os("FLEON_SANITIZE").is_some() && !cfg!(windows) {
+            command.args([
+                "-O1",
+                "-g",
+                "-fsanitize=address,undefined",
+                "-fno-omit-frame-pointer",
+            ]);
+        } else {
+            command.arg("-O2");
+        }
+        invoke(command.arg(&source).arg(&io).arg("-o").arg(&binary))?;
     }
     if debug && cfg!(target_os = "macos") {
         let symbols = output.with_extension(format!(
@@ -156,6 +160,7 @@ pub fn wasm(c: String) -> Result<Vec<u8>, String> {
                 "--no-entry",
                 "--export=fleon_main",
                 "--export-memory",
+                "--export=__heap_base",
                 "--allow-undefined",
             ])
             .arg(object)

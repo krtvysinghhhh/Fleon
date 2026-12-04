@@ -3,32 +3,40 @@ use super::{
     ir::{Expr, ExprKind, Function, Program, Stmt},
 };
 use std::collections::HashMap;
+use std::{cell::RefCell, rc::Rc};
 
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Value<'a> {
     Int(i64),
     Bool(bool),
     Text(&'a str),
-    IntResult { value: i64, error: i64 },
+    IntResult {
+        value: i64,
+        error: i64,
+    },
+    BufferResult {
+        data: Rc<RefCell<Vec<i64>>>,
+        error: i64,
+    },
 }
 impl Value<'_> {
-    fn int(self) -> i64 {
+    fn int(&self) -> i64 {
         match self {
-            Self::Int(n) => n,
+            Self::Int(n) => *n,
             _ => unreachable!("typed integer expression"),
         }
     }
-    fn boolean(self) -> bool {
+    fn boolean(&self) -> bool {
         match self {
-            Self::Bool(b) => b,
+            Self::Bool(b) => *b,
             _ => unreachable!("typed boolean expression"),
         }
     }
-    fn result(self) -> (i64, i64) {
+    fn result(&self) -> (i64, i64) {
         match self {
-            Self::IntResult { value, error } => (value, error),
+            Self::IntResult { value, error } => (*value, *error),
             _ => unreachable!("typed IntResult expression"),
         }
     }
@@ -71,7 +79,7 @@ impl<'a> Eval<'a> {
             ExprKind::Int(n) => Value::Int(*n),
             ExprKind::Text(s) => Value::Text(s),
             ExprKind::Bool(b) => Value::Bool(*b),
-            ExprKind::Local(i) => slots[*i].expect("initialized binding"),
+            ExprKind::Local(i) => slots[*i].clone().expect("initialized binding"),
             ExprKind::Call(name, args) => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
@@ -113,12 +121,75 @@ impl<'a> Eval<'a> {
                                 .map_or(result(0, 3), |n| result(n, 0))
                         });
                     }
-                    "isOk" => return Ok(Value::Bool(values[0].result().1 == 0)),
+                    "isOk" => {
+                        return Ok(Value::Bool(match &values[0] {
+                            Value::IntResult { error, .. } | Value::BufferResult { error, .. } => {
+                                *error == 0
+                            }
+                            _ => unreachable!("typed Result expression"),
+                        }));
+                    }
                     "valueOr" => {
                         let (value, code) = values[0].result();
                         return Ok(Value::Int(if code == 0 { value } else { integer(1) }));
                     }
-                    "errorCode" => return Ok(Value::Int(values[0].result().1)),
+                    "errorCode" => {
+                        return Ok(Value::Int(match &values[0] {
+                            Value::IntResult { error, .. } | Value::BufferResult { error, .. } => {
+                                *error
+                            }
+                            _ => unreachable!("typed Result expression"),
+                        }));
+                    }
+                    "bufferNew" => {
+                        return Ok(Value::BufferResult {
+                            data: Rc::new(RefCell::new(Vec::with_capacity(
+                                integer(0).max(0) as usize
+                            ))),
+                            error: if integer(0) < 0 { 5 } else { 0 },
+                        });
+                    }
+                    "bufferError" => {
+                        return Ok(Value::BufferResult {
+                            data: Rc::new(RefCell::new(Vec::new())),
+                            error: integer(0).max(1),
+                        });
+                    }
+                    "bufferPush" => {
+                        let Value::BufferResult { data, error } = &values[0] else {
+                            unreachable!()
+                        };
+                        if *error != 0 {
+                            return Ok(result(0, *error));
+                        }
+                        data.borrow_mut().push(integer(1));
+                        return Ok(result(integer(1), 0));
+                    }
+                    "bufferLen" => {
+                        let Value::BufferResult { data, error } = &values[0] else {
+                            unreachable!()
+                        };
+                        return Ok(Value::Int(if *error == 0 {
+                            data.borrow().len() as i64
+                        } else {
+                            0
+                        }));
+                    }
+                    "bufferGet" => {
+                        let Value::BufferResult { data, error } = &values[0] else {
+                            unreachable!()
+                        };
+                        let index = integer(1);
+                        if *error != 0 {
+                            return Ok(result(0, *error));
+                        }
+                        return Ok(data
+                            .borrow()
+                            .get(index.max(0) as usize)
+                            .copied()
+                            .filter(|_| index >= 0)
+                            .map_or(result(0, 7), |value| result(value, 0)));
+                    }
                     _ => {}
                 }
                 let f = self
@@ -147,7 +218,7 @@ impl<'a> Eval<'a> {
             ExprKind::Binary(op, left, right) => {
                 let a = self.expr(left, slots, depth + 1)?;
                 if matches!(
-                    (op, a),
+                    (op, &a),
                     (Kind::And, Value::Bool(false)) | (Kind::Or, Value::Bool(true))
                 ) {
                     return Ok(a);
@@ -199,12 +270,15 @@ impl<'a> Eval<'a> {
                         Value::Int(n) => Output::Number(n),
                         Value::Bool(b) => Output::Bool(b),
                         Value::Text(s) => Output::Text(s.to_owned()),
-                        Value::IntResult { .. } => unreachable!("IntResult cannot be printed"),
+                        Value::IntResult { .. } | Value::BufferResult { .. } => {
+                            unreachable!("Result cannot be printed")
+                        }
                     });
                 }
                 Stmt::Return(e) => return Ok(Flow::Return(self.expr(e, slots, depth + 1)?)),
                 Stmt::Break => return Ok(Flow::Break),
                 Stmt::Continue => return Ok(Flow::Continue),
+                Stmt::Drop(slot) => slots[*slot] = None,
                 Stmt::If(e, yes, no) => {
                     let selected = if self.expr(e, slots, depth + 1)?.boolean() {
                         yes

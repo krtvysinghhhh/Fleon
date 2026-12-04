@@ -16,10 +16,51 @@ static void discard_line(int c) {
 /* argv and its strings remain owned by the process for the lifetime of main. */
 static int argument_count;
 static char **arguments;
+struct Allocation { struct Allocation *next; size_t size; };
+static struct Allocation *allocations;
+static uint64_t allocation_count, fail_after = UINT64_MAX;
 
 void fleon_init_args(int argc, char **argv) {
     argument_count = argc > 0 ? argc - 1 : 0;
     arguments = argc > 0 ? argv + 1 : argv;
+    const char *limit = getenv("FLEON_ALLOC_FAIL_AFTER");
+    if (limit && *limit) {
+        char *end;
+        errno = 0;
+        uintmax_t parsed = strtoumax(limit, &end, 10);
+        if (!errno && !*end && parsed <= UINT64_MAX) fail_after = (uint64_t)parsed;
+    }
+}
+
+void *fleon_alloc(size_t size) {
+    if (allocation_count >= fail_after || size > SIZE_MAX - sizeof(struct Allocation)) return NULL;
+    struct Allocation *allocation = malloc(sizeof(*allocation) + size);
+    if (!allocation) return NULL;
+    allocation->size = size;
+    allocation->next = allocations;
+    allocations = allocation;
+    ++allocation_count;
+    return allocation + 1;
+}
+
+void fleon_free(void *pointer, size_t size) {
+    if (!pointer) return;
+    struct Allocation *allocation = (struct Allocation *)pointer - 1;
+    struct Allocation **link = &allocations;
+    while (*link && *link != allocation) link = &(*link)->next;
+    if (!*link || allocation->size != size) {
+        fputs("fleon: invalid or duplicate allocation release\n", stderr);
+        exit(70);
+    }
+    *link = allocation->next;
+    free(allocation);
+}
+
+void fleon_assert_no_leaks(void) {
+    if (allocations) {
+        fputs("fleon: owned allocation leaked\n", stderr);
+        exit(70);
+    }
 }
 
 int64_t fleon_argc(void) {

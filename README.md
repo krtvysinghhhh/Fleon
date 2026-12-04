@@ -32,6 +32,11 @@ For a conditional example, compile `examples/conditions.fl`; it prints `B`.
 arguments, mutable locals, loops, and short-circuit conditions.
 `examples/recover-input.fl` demonstrates retrying after invalid input with a
 typed `IntResult`.
+[examples/owned-buffer.fl](examples/owned-buffer.fl) performs real heap
+allocation, capacity growth, ownership transfer through a return value,
+recoverable bounds handling, and deterministic cleanup on native and
+WebAssembly targets. The enforced boundary is specified in
+[docs/MEMORY.md](docs/MEMORY.md).
 
 ### Verify
 

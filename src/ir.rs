@@ -44,6 +44,19 @@ impl Cursor<'_> {
             "Bool" => Ok(Type::Bool),
             "Text" => Ok(Type::Text),
             "IntResult" => Ok(Type::IntResult),
+            "Buffer" => Ok(Type::Buffer),
+            "Result" => {
+                self.need(Kind::Less)?;
+                let value = self.ty()?;
+                self.need(Kind::Comma)?;
+                let error_ty = self.ty()?;
+                self.need(Kind::Greater)?;
+                match (value, error_ty) {
+                    (Type::Int, Type::Int) => Ok(Type::IntResult),
+                    (Type::Buffer, Type::Int) => Ok(Type::BufferResult),
+                    _ => Err(error(at, "unsupported Result type instantiation")),
+                }
+            }
             _ => Err(error(at, "unknown type")),
         }
     }
@@ -80,6 +93,7 @@ pub enum Stmt {
     For(usize, usize, Expr, Expr, Vec<Stmt>),
     Break,
     Continue,
+    Drop(usize),
 }
 #[derive(Debug)]
 pub struct Expr {
@@ -161,6 +175,7 @@ impl Body<'_> {
                 (Type::Text, ExprKind::Text(s))
             }
             Kind::Name(n) if self.c.eat(&Kind::LParen) => {
+                let polymorphic_result = matches!(n.as_str(), "isOk" | "errorCode");
                 let (params, ty) = match n.as_str() {
                     "argInt" => (vec![Type::Int], Type::Int),
                     "readInt" | "argc" => (vec![], Type::Int),
@@ -169,9 +184,14 @@ impl Body<'_> {
                     "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
                         (vec![Type::Int, Type::Int], Type::IntResult)
                     }
-                    "isOk" => (vec![Type::IntResult], Type::Bool),
-                    "errorCode" => (vec![Type::IntResult], Type::Int),
+                    "isOk" => (vec![], Type::Bool),
+                    "errorCode" => (vec![], Type::Int),
                     "valueOr" => (vec![Type::IntResult, Type::Int], Type::Int),
+                    "bufferNew" => (vec![Type::Int], Type::BufferResult),
+                    "bufferError" => (vec![Type::Int], Type::BufferResult),
+                    "bufferPush" => (vec![Type::BufferResult, Type::Int], Type::IntResult),
+                    "bufferLen" => (vec![Type::BufferResult], Type::Int),
+                    "bufferGet" => (vec![Type::BufferResult, Type::Int], Type::IntResult),
                     _ => {
                         let f = self
                             .funcs
@@ -183,11 +203,19 @@ impl Body<'_> {
                 let mut args = Vec::new();
                 if !self.c.eat(&Kind::RParen) {
                     loop {
-                        let want = params
-                            .get(args.len())
-                            .ok_or_else(|| error(at, "wrong number of arguments"))?;
+                        let want = if polymorphic_result {
+                            None
+                        } else {
+                            Some(
+                                params
+                                    .get(args.len())
+                                    .ok_or_else(|| error(at, "wrong number of arguments"))?,
+                            )
+                        };
                         let arg = self.expr(0)?;
-                        Self::check(&arg, *want, "argument")?;
+                        if let Some(want) = want {
+                            Self::check(&arg, *want, "argument")?;
+                        }
                         args.push(arg);
                         if self.c.eat(&Kind::RParen) {
                             break;
@@ -198,8 +226,32 @@ impl Body<'_> {
                         }
                     }
                 }
-                if args.len() != params.len() {
+                if polymorphic_result {
+                    if args.len() != 1
+                        || !matches!(args[0].ty, Type::IntResult | Type::BufferResult)
+                    {
+                        return Err(error(at, "expected one Result argument"));
+                    }
+                } else if args.len() != params.len() {
                     return Err(error(at, "wrong number of arguments"));
+                }
+                if n == "bufferPush" {
+                    let ExprKind::Local(slot) = args[0].kind else {
+                        return Err(error(
+                            args[0].at,
+                            "bufferPush requires a mutable buffer binding",
+                        ));
+                    };
+                    let mutable = self
+                        .names
+                        .values()
+                        .any(|&(candidate, mutable)| candidate == slot && mutable);
+                    if !mutable {
+                        return Err(error(
+                            args[0].at,
+                            "bufferPush requires a mutable buffer binding",
+                        ));
+                    }
                 }
                 (ty, ExprKind::Call(n, args))
             }
@@ -258,10 +310,10 @@ impl Body<'_> {
                 Kind::BangEqual | Kind::EqualEqual => left.ty,
                 _ => Type::Int,
             };
-            if left.ty == Type::IntResult {
+            if matches!(left.ty, Type::IntResult | Type::BufferResult | Type::Buffer) {
                 return Err(error(
                     at,
-                    "IntResult must be handled with isOk, valueOr, or errorCode",
+                    "owned or result values must be handled with their typed operations",
                 ));
             }
             Self::check(&left, expected, "operand")?;
@@ -278,6 +330,7 @@ impl Body<'_> {
         self.nested(|this| {
             this.c.need(Kind::LBrace)?;
             let outer = this.names.clone();
+            let first_local = this.locals.len();
             let mut body = Vec::new();
             let mut terminal = false;
             while !this.c.eat(&Kind::RBrace) {
@@ -287,6 +340,11 @@ impl Body<'_> {
                 let (stmt, ends) = this.statement()?;
                 terminal = ends;
                 body.push(stmt);
+            }
+            for slot in (first_local..this.locals.len()).rev() {
+                if this.locals[slot].owns_resources() {
+                    body.push(Stmt::Drop(slot));
+                }
             }
             this.names = outer;
             Ok((body, terminal))
@@ -327,8 +385,14 @@ impl Body<'_> {
             Kind::Print => {
                 self.c.need(Kind::LParen)?;
                 let value = self.expr(0)?;
-                if value.ty == Type::IntResult {
-                    return Err(error(value.at, "IntResult must be handled before printing"));
+                if matches!(
+                    value.ty,
+                    Type::IntResult | Type::BufferResult | Type::Buffer
+                ) {
+                    return Err(error(
+                        value.at,
+                        "owned or result value must be handled before printing",
+                    ));
                 }
                 self.c.need(Kind::RParen)?;
                 Stmt::Print(value)
@@ -368,6 +432,12 @@ impl Body<'_> {
                 if self.loops == 0 {
                     return Err(error(at, "loop control outside loop"));
                 }
+                if self.locals.iter().any(|ty| ty.owns_resources()) {
+                    return Err(error(
+                        at,
+                        "loop control with live owned values is not supported yet",
+                    ));
+                }
                 return Ok((
                     if n == "break" {
                         Stmt::Break
@@ -394,6 +464,12 @@ impl Body<'_> {
                 self.c.need(Kind::Equal)?;
                 let x = self.expr(0)?;
                 Self::check(&x, self.locals[slot], "assignment")?;
+                if self.locals[slot].owns_resources() {
+                    return Err(error(
+                        at,
+                        "owned bindings cannot be reassigned; mutate them through a checked operation",
+                    ));
+                }
                 Stmt::Set(slot, x)
             }
             _ => return Err(error(at, "expected statement")),
@@ -404,6 +480,12 @@ impl Body<'_> {
         let name = self.c.name()?;
         self.c.need(Kind::Equal)?;
         let e = self.expr(0)?;
+        if e.ty.owns_resources() && matches!(e.kind, ExprKind::Local(_)) {
+            return Err(error(
+                e.at,
+                "owned values cannot be copied; return them to transfer ownership",
+            ));
+        }
         let slot = self.bind(name, e.ty, mutable)?;
         Ok(Stmt::Set(slot, e))
     }
@@ -437,6 +519,11 @@ pub fn parse(source: &str) -> Result<Program> {
                 | "isOk"
                 | "valueOr"
                 | "errorCode"
+                | "bufferNew"
+                | "bufferError"
+                | "bufferPush"
+                | "bufferLen"
+                | "bufferGet"
         ) || funcs.contains_key(&name)
         {
             return Err(error(decl_at, "duplicate function or reserved function"));
@@ -455,6 +542,9 @@ pub fn parse(source: &str) -> Result<Program> {
                     Type::Int
                 };
                 params.push((n, t));
+                if t.owns_resources() {
+                    return Err(c.err("owned parameters are not supported yet; return ownership from a function instead"));
+                }
                 if params.len() > 8 {
                     return Err(c.err("runtime supports up to eight parameters"));
                 }
@@ -576,7 +666,7 @@ fn optimize_block(block: &mut Vec<Stmt>) {
                 }
                 optimize_block(body);
             }
-            Stmt::Break | Stmt::Continue => {}
+            Stmt::Break | Stmt::Continue | Stmt::Drop(_) => {}
         }
         output.push(statement);
     }

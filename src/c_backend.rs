@@ -33,8 +33,12 @@ extern I fleon_read_int(void);
 extern I fleon_argc(void);
 extern I fleon_arg_int(I);
 extern void fleon_try_read_int(I *, I *);
+extern void *fleon_alloc(Size);
+extern void fleon_free(void *, Size);
+extern void fleon_assert_no_leaks(void);
 typedef struct { const unsigned char *data; Size size; } Text;
 typedef struct { I value; I error; } IntResult;
+typedef struct { I *data; Size length; Size capacity; I error; } BufferResult;
 static unsigned call_depth;
 static void enter(void) { if (call_depth >= 256) fleon_depth_fault(); ++call_depth; }
 static int same_text(Text a, Text b) {
@@ -75,6 +79,41 @@ static IntResult try_quot(I a, I b) { return !b ? int_result(0,4) : a == F_MIN &
 static int is_ok(IntResult r) { return r.error == 0; }
 static I value_or(IntResult r, I fallback) { return is_ok(r) ? r.value : fallback; }
 static I error_code(IntResult r) { return r.error; }
+static BufferResult buffer_error(I code) { BufferResult r = {0,0,0,code > 0 ? code : 1}; return r; }
+static BufferResult buffer_new(I capacity) {
+    if (capacity < 0 || (Size)capacity > ((Size)-1)/sizeof(I)) return buffer_error(5);
+    BufferResult r = {0,0,(Size)capacity,0};
+    if (r.capacity) {
+        r.data = fleon_alloc(r.capacity*sizeof(I));
+        if (!r.data) return buffer_error(6);
+    }
+    return r;
+}
+static IntResult buffer_push(BufferResult *r, I value) {
+    if (r->error) return error_int(r->error);
+    if (r->length == r->capacity) {
+        Size next = r->capacity ? r->capacity * 2 : 4;
+        if (next < r->capacity || next > ((Size)-1)/sizeof(I)) return error_int(5);
+        I *data = fleon_alloc(next*sizeof(I));
+        if (!data) return error_int(6);
+        for (Size i = 0; i < r->length; ++i) data[i] = r->data[i];
+        fleon_free(r->data,r->capacity*sizeof(I));
+        r->data = data; r->capacity = next;
+    }
+    r->data[r->length++] = value;
+    return ok_int(value);
+}
+static I buffer_len(BufferResult r) { return r.error ? 0 : (I)r.length; }
+static IntResult buffer_get(BufferResult r, I index) {
+    return r.error ? error_int(r.error) : index < 0 || (Size)index >= r.length ? error_int(7) : ok_int(r.data[index]);
+}
+static int buffer_is_ok(BufferResult r) { return r.error == 0; }
+static I buffer_error_code(BufferResult r) { return r.error; }
+static BufferResult take_buffer(BufferResult *r) { BufferResult value = *r; *r = buffer_error(1); return value; }
+static void drop_buffer(BufferResult *r) {
+    if (r->data) fleon_free(r->data,r->capacity*sizeof(I));
+    *r = buffer_error(1);
+}
 "#;
 
 fn ty(t: Type) -> &'static str {
@@ -83,6 +122,8 @@ fn ty(t: Type) -> &'static str {
         Type::Bool => "int",
         Type::Text => "Text",
         Type::IntResult => "IntResult",
+        Type::BufferResult => "BufferResult",
+        Type::Buffer => unreachable!("Buffer is not directly materialized"),
     }
 }
 
@@ -105,6 +146,7 @@ struct Lower<'a> {
     c: String,
     next: usize,
     map: Option<&'a SourceMap>,
+    owned: Vec<usize>,
 }
 
 impl Lower<'_> {
@@ -145,11 +187,8 @@ impl Lower<'_> {
             }
             Local(n) => format!("v{n}"),
             Call(n, args) => {
-                let args = args
-                    .iter()
-                    .map(|a| self.expr(a))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let lowered = args.iter().map(|a| self.expr(a)).collect::<Vec<_>>();
+                let args_text = lowered.join(",");
                 let name = match n.as_str() {
                     "readInt" => "fleon_read_int".into(),
                     "argInt" => "fleon_arg_int".into(),
@@ -161,12 +200,24 @@ impl Lower<'_> {
                     "trySub" => "try_sub".into(),
                     "tryMul" => "try_mul".into(),
                     "tryDiv" => "try_quot".into(),
+                    "isOk" if args[0].ty == Type::BufferResult => "buffer_is_ok".into(),
                     "isOk" => "is_ok".into(),
                     "valueOr" => "value_or".into(),
+                    "errorCode" if args[0].ty == Type::BufferResult => "buffer_error_code".into(),
                     "errorCode" => "error_code".into(),
+                    "bufferNew" => "buffer_new".into(),
+                    "bufferError" => "buffer_error".into(),
+                    "bufferPush" => "buffer_push".into(),
+                    "bufferLen" => "buffer_len".into(),
+                    "bufferGet" => "buffer_get".into(),
                     n => format!("fn_{n}"),
                 };
-                self.temp(e.ty, &format!("{name}({args})"))
+                let call_args = if n == "bufferPush" {
+                    format!("&{},{}", lowered[0], lowered[1])
+                } else {
+                    args_text
+                };
+                self.temp(e.ty, &format!("{name}({call_args})"))
             }
             Unary(op, arg) => {
                 let a = self.expr(arg);
@@ -231,11 +282,19 @@ impl Lower<'_> {
                         Type::Bool => writeln!(self.c,"fleon_print_text((const unsigned char *)({arg} ? \"true\" : \"false\"), {arg} ? 4 : 5);"),
                         Type::Text => writeln!(self.c,"fleon_print_text(({arg}).data, ({arg}).size);"),
                         Type::IntResult => unreachable!("IntResult cannot be printed"),
+                        Type::Buffer | Type::BufferResult => unreachable!("owned values cannot be printed"),
                     }.unwrap();
                 }
                 Stmt::Return(e) => {
-                    let arg = self.expr(e);
-                    writeln!(self.c, "--call_depth; return {arg};").unwrap();
+                    let mut arg = self.expr(e);
+                    if e.ty == Type::BufferResult
+                        && let ExprKind::Local(slot) = e.kind
+                    {
+                        arg = format!("take_buffer(&v{slot})");
+                    }
+                    let result = self.temp(e.ty, &arg);
+                    self.cleanup();
+                    writeln!(self.c, "--call_depth; return {result};").unwrap();
                 }
                 Stmt::If(cond, yes, no) => {
                     let cond = self.expr(cond);
@@ -265,7 +324,14 @@ impl Lower<'_> {
                 }
                 Stmt::Break => self.c.push_str("break;\n"),
                 Stmt::Continue => self.c.push_str("continue;\n"),
+                Stmt::Drop(slot) => writeln!(self.c, "drop_buffer(&v{slot});").unwrap(),
             }
+        }
+    }
+
+    fn cleanup(&mut self) {
+        for slot in self.owned.clone().into_iter().rev() {
+            writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
         }
     }
 }
@@ -283,6 +349,7 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         c: PRELUDE.into(),
         next: 0,
         map,
+        owned: Vec::new(),
     };
     for f in &program.functions {
         writeln!(out.c, "{};", signature(f)).unwrap();
@@ -299,11 +366,22 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
             out.location(f.at);
         }
         writeln!(out.c, "{} {{\nenter();", signature(f)).unwrap();
+        out.owned = f
+            .locals
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, ty)| ty.owns_resources().then_some(slot))
+            .collect();
         for (i, local) in f.locals.iter().enumerate().skip(f.params) {
-            writeln!(out.c, "{} v{i};", ty(*local)).unwrap();
+            if local.owns_resources() {
+                writeln!(out.c, "{} v{i} = buffer_error(1);", ty(*local)).unwrap();
+            } else {
+                writeln!(out.c, "{} v{i};", ty(*local)).unwrap();
+            }
         }
         out.block(&f.body);
         if f.result.is_none() {
+            out.cleanup();
             out.c.push_str("--call_depth;\n");
         }
         out.c.push_str("}\n");
@@ -325,6 +403,7 @@ int main(int argc, char **argv) {
 #endif
     fleon_init_args(argc, argv);
     fn_main();
+    fleon_assert_no_leaks();
     return 0;
 }
 #endif

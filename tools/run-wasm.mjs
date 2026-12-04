@@ -1,6 +1,10 @@
 import { readFileSync, readSync, writeSync } from "node:fs";
 
 const args = process.argv.slice(3);
+const allocations = new Map();
+const free = [];
+const failAfter = process.env.FLEON_ALLOC_FAIL_AFTER === undefined ? Infinity : Number(process.env.FLEON_ALLOC_FAIL_AFTER);
+let allocationCount = 0, heap = 0;
 const buffer = Buffer.alloc(4096);
 let pos = 0, end = 0;
 function byte() {
@@ -54,6 +58,38 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2])
     memory.setBigInt64(valuePointer, value, true);
     memory.setBigInt64(errorPointer, error, true);
   },
+  fleon_alloc(size) {
+    size = (size + 7) & ~7;
+    if (allocationCount >= failAfter) return 0;
+    const available = free.findIndex(block => block.size >= size);
+    let pointer;
+    if (available >= 0) {
+      ({pointer} = free.splice(available, 1)[0]);
+    } else {
+      if (!heap) {
+        const base = instance.exports.__heap_base;
+        heap = Number(base instanceof WebAssembly.Global ? base.value : base);
+      }
+      pointer = (heap + 7) & ~7;
+      const next = pointer + size;
+      const pages = Math.ceil((next - instance.exports.memory.buffer.byteLength) / 65536);
+      if (pages > 0) {
+        try { instance.exports.memory.grow(pages); } catch { return 0; }
+      }
+      heap = next;
+    }
+    ++allocationCount;
+    allocations.set(pointer, size);
+    return pointer;
+  },
+  fleon_free(pointer, size) {
+    if (!pointer) return;
+    const actual = allocations.get(pointer);
+    if (actual === undefined || actual !== ((size + 7) & ~7)) fail(70, "invalid or duplicate allocation release");
+    allocations.delete(pointer);
+    free.push({pointer, size: actual});
+  },
+  fleon_assert_no_leaks() {},
   fleon_argc: () => BigInt(args.length),
   fleon_arg_int(index) {
     const s = args[Number(index)];
@@ -71,3 +107,4 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2])
   fleon_depth_fault() { fail(1,"call depth exceeded"); },
 }});
 (instance.exports.fleon_main ?? instance.exports.main)();
+if (allocations.size) fail(70, "owned allocation leaked");

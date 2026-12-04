@@ -1,0 +1,98 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPILER = Path(os.environ.get("FLEONC", ROOT / "target/release/fleonc"))
+
+
+class MemoryBackends(unittest.TestCase):
+    def compile(self, source, backend, output, env=None):
+        command = [COMPILER]
+        if backend == "wasm":
+            command.append("wasm")
+        command.append(source)
+        if backend == "native":
+            command += ["-o", output]
+        run = subprocess.run(command, capture_output=True, env=os.environ | (env or {}))
+        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        if backend == "wasm":
+            output.write_bytes(run.stdout)
+
+    def execute(self, backend, output, fail_after=None, env=None):
+        command = (["node", ROOT / "tools/run-wasm.mjs", output]
+                   if backend == "wasm" else [output])
+        values = os.environ | (env or {})
+        if fail_after is not None:
+            values["FLEON_ALLOC_FAIL_AFTER"] = str(fail_after)
+        return subprocess.run(command, capture_output=True, env=values)
+
+    def test_growth_transfer_bounds_failure_and_allocation_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for backend in ("native", "wasm"):
+                output = directory / ("owned.wasm" if backend == "wasm" else "owned")
+                self.compile(ROOT / "examples/owned-buffer.fl", backend, output)
+                successful = self.execute(backend, output)
+                self.assertEqual((successful.returncode, successful.stdout),
+                                 (0, b"10\n27\n7\n42\n"), successful.stderr)
+                for threshold in (0, 1, 2):
+                    failed = self.execute(backend, output, threshold)
+                    self.assertEqual((failed.returncode, failed.stdout),
+                                     (0, b"6\n42\n"), failed.stderr)
+
+    def test_repeated_scope_cleanup(self):
+        source = """fn main() {
+    var total = 0
+    for round in range(0, 2000) {
+        var values = bufferNew(0)
+        let pushed = bufferPush(values, round)
+        total = total + valueOr(bufferGet(values, 0), 0)
+    }
+    print(total)
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "stress.fl"
+            path.write_text(source)
+            for backend in ("native", "wasm"):
+                output = directory / ("stress.wasm" if backend == "wasm" else "stress")
+                self.compile(path, backend, output)
+                run = self.execute(backend, output)
+                self.assertEqual((run.returncode, run.stdout), (0, b"1999000\n"), run.stderr)
+
+    def test_owned_copy_and_invalid_mutation_are_rejected(self):
+        cases = {
+            "copy": "fn main() { let a = bufferNew(1) let b = a }",
+            "parameter": "fn use(a: Result<Buffer, Int>) -> Int { return 1 } fn main() {}",
+            "immutable": "fn main() { let a = bufferNew(1) print(valueOr(bufferPush(a, 1), 0)) }",
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "invalid.fl"
+                path.write_text(source)
+                run = subprocess.run([COMPILER, "eval", path], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1)
+                self.assertTrue("owned" in run.stderr or "mutable" in run.stderr, run.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Clang sanitizer flags are unavailable in this gate")
+    def test_generated_native_code_under_sanitizers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "sanitized"
+            self.compile(ROOT / "examples/owned-buffer.fl", "native", output,
+                         {"FLEON_SANITIZE": "1"})
+            leak_detection = "0" if sys.platform == "darwin" else "1"
+            run = self.execute("native", output, env={
+                "ASAN_OPTIONS": f"detect_leaks={leak_detection}:halt_on_error=1:allocator_may_return_null=1",
+                "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+            })
+            self.assertEqual((run.returncode, run.stdout), (0, b"10\n27\n7\n42\n"), run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
