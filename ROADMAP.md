@@ -2,7 +2,7 @@
 
 ## Current acceptance status
 
-The 26 rows below track the original goals through the owned-heap checkpoint [df73d78](https://github.com/krtvysinghhhh/Fleon/commit/df73d78e3c07e5f1f37a41710d807c9409ef2d89). Its [hosted CI run](https://github.com/krtvysinghhhh/Fleon/actions/runs/47312104902) passed the compiler, native/WebAssembly runtime, memory, sanitizer, and tooling gates on macOS ARM64, Linux x86-64, and Windows x86-64. A status of Verified applies only to the boundary stated in that row. Open rows have no feature acceptance run. No external blocker is known unless identified in the row.
+The 26 rows below track the original goals through the owned-move checkpoint [d59efea](https://github.com/krtvysinghhhh/Fleon/commit/d59efeadef9ef32db0e7689a079a673266384a77). Its [hosted CI run](https://github.com/krtvysinghhhh/Fleon/actions/runs/47312929106) passed the compiler, native/WebAssembly runtime, memory, sanitizer, and tooling gates on macOS ARM64, Linux x86-64, and Windows x86-64. A status of Verified applies only to the boundary stated in that row. Open rows have no feature acceptance run. No external blocker is known unless identified in the row.
 
 Reproduce the common gate with `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` and `cargo build --release`. The hosted gate also runs 48 unit tests, native compiler/runtime/debug integrations, nine fixtures per backend, 200 generated checks, 500 deterministic mutations, package/editor/release checks, and the native/WebAssembly memory suite. See [engineering checkpoint](ENGINEERING.md) and [CI definition](.github/workflows/verify.yml) for commands.
 
