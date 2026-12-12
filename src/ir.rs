@@ -388,7 +388,9 @@ impl Body<'_> {
             Kind::If => {
                 let condition = self.expr(0)?;
                 Self::check(&condition, Type::Bool, "condition")?;
+                let incoming = self.moved.clone();
                 let (yes, y) = self.block()?;
+                let then_moves = std::mem::replace(&mut self.moved, incoming);
                 let (no, n) = if self.c.eat(&Kind::Else) {
                     if self.c.kind() == &Kind::If {
                         let (s, ends) = self.nested(|this| this.statement())?;
@@ -399,6 +401,13 @@ impl Body<'_> {
                 } else {
                     (Vec::new(), false)
                 };
+                if !y {
+                    if n {
+                        self.moved = then_moves;
+                    } else {
+                        self.moved.extend(then_moves);
+                    }
+                }
                 return Ok((Stmt::If(condition, yes, no), y && n));
             }
             Kind::Return => {

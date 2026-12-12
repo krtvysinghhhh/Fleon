@@ -1,0 +1,7 @@
+fn consume(x: Result<Buffer, Int>) -> Int { return bufferLen(x) }
+fn choose(flag: Bool) -> Int {
+    let x = bufferNew(1)
+    if flag { let n = consume(x) }
+    return bufferLen(x)
+}
+fn main() {}

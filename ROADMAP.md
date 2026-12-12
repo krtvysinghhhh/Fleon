@@ -2,6 +2,9 @@
 
 ## Current acceptance status
 
+The branch-move and possible-move fixtures extend milestone 7 with ownership
+joins after conditional returns. Milestone 7 remains partial.
+
 The 26 rows below track the original goals through the owned-move checkpoint [d59efea](https://github.com/krtvysinghhhh/Fleon/commit/d59efeadef9ef32db0e7689a079a673266384a77). Its [hosted CI run](https://github.com/krtvysinghhhh/Fleon/actions/runs/47312929106) passed the compiler, native/WebAssembly runtime, memory, sanitizer, and tooling gates on macOS ARM64, Linux x86-64, and Windows x86-64. A status of Verified applies only to the boundary stated in that row. Open rows have no feature acceptance run. No external blocker is known unless identified in the row.
 
 Reproduce the common gate with `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` and `cargo build --release`. The hosted gate also runs 48 unit tests, native compiler/runtime/debug integrations, nine fixtures per backend, 200 generated checks, 500 deterministic mutations, package/editor/release checks, and the native/WebAssembly memory suite. See [engineering checkpoint](ENGINEERING.md) and [CI definition](.github/workflows/verify.yml) for commands.
