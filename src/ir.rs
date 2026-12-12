@@ -38,6 +38,12 @@ impl Cursor<'_> {
         }
     }
     fn ty(&mut self) -> Result<Type> {
+        self.type_at_depth(0)
+    }
+    fn type_at_depth(&mut self, depth: usize) -> Result<Type> {
+        if depth >= 64 {
+            return Err(self.err("type nesting limit exceeded"));
+        }
         let at = self.tokens[self.i].at;
         match self.name()?.as_str() {
             "Int" => Ok(Type::Int),
@@ -47,9 +53,9 @@ impl Cursor<'_> {
             "Buffer" => Ok(Type::Buffer),
             "Result" => {
                 self.need(Kind::Less)?;
-                let value = self.ty()?;
+                let value = self.type_at_depth(depth + 1)?;
                 self.need(Kind::Comma)?;
-                let error_ty = self.ty()?;
+                let error_ty = self.type_at_depth(depth + 1)?;
                 self.need(Kind::Greater)?;
                 match (value, error_ty) {
                     (Type::Int, Type::Int) => Ok(Type::IntResult),
@@ -91,8 +97,8 @@ pub enum Stmt {
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     For(usize, usize, Expr, Expr, Vec<Stmt>),
-    Break,
-    Continue,
+    Break(Vec<usize>),
+    Continue(Vec<usize>),
     Drop(usize),
 }
 #[derive(Debug)]
@@ -120,7 +126,7 @@ struct Body<'a> {
     locals: Vec<Type>,
     local_names: Vec<String>,
     result: Option<Type>,
-    loops: usize,
+    loops: Vec<usize>,
     nesting: usize,
     moved: HashSet<usize>,
 }
@@ -214,9 +220,24 @@ impl Body<'_> {
                                     .ok_or_else(|| error(at, "wrong number of arguments"))?,
                             )
                         };
-                        let arg = self.expr(0)?;
+                        let mut arg = self.expr(0)?;
                         if let Some(want) = want {
                             Self::check(&arg, *want, "argument")?;
+                            if user_call
+                                && want.owns_resources()
+                                && let ExprKind::Local(slot) = arg.kind
+                            {
+                                if self.loops.last().is_some_and(|&first| slot < first) {
+                                    return Err(error(
+                                        arg.at,
+                                        "cannot move a loop-carried owned value",
+                                    ));
+                                }
+                                if !self.moved.insert(slot) {
+                                    return Err(error(arg.at, "use of moved owned value"));
+                                }
+                                arg.kind = ExprKind::MoveLocal(slot);
+                            }
                         }
                         args.push(arg);
                         if self.c.eat(&Kind::RParen) {
@@ -255,25 +276,13 @@ impl Body<'_> {
                         ));
                     }
                 }
-                if user_call {
-                    for (arg, parameter) in args.iter_mut().zip(&params) {
-                        if parameter.owns_resources() {
-                            if self.loops > 0 {
-                                return Err(error(
-                                    arg.at,
-                                    "owned moves inside loops are not supported yet",
-                                ));
-                            }
-                            let ExprKind::Local(slot) = arg.kind else {
-                                return Err(error(
-                                    arg.at,
-                                    "owned arguments must be local bindings",
-                                ));
-                            };
-                            if !self.moved.insert(slot) {
-                                return Err(error(arg.at, "use of moved owned value"));
-                            }
-                            arg.kind = ExprKind::MoveLocal(slot);
+                if !user_call {
+                    for arg in &args {
+                        if arg.ty.owns_resources()
+                            && let ExprKind::Local(slot) = arg.kind
+                            && self.moved.contains(&slot)
+                        {
+                            return Err(error(arg.at, "owned value moved during borrowed access"));
                         }
                     }
                 }
@@ -436,11 +445,11 @@ impl Body<'_> {
             Kind::Let => self.binding(false)?,
             Kind::Name(n) if n == "var" => self.binding(true)?,
             Kind::Name(n) if n == "while" => {
+                self.loops.push(self.locals.len());
                 let cond = self.expr(0)?;
                 Self::check(&cond, Type::Bool, "condition")?;
-                self.loops += 1;
                 let body = self.block()?.0;
-                self.loops -= 1;
+                self.loops.pop();
                 Stmt::While(cond, body)
             }
             Kind::Name(n) if n == "for" => {
@@ -458,27 +467,26 @@ impl Body<'_> {
                 let bound = self.locals.len();
                 self.locals.push(Type::Int);
                 self.local_names.push(format!("_range_bound_{bound}"));
-                self.loops += 1;
+                self.loops.push(self.locals.len());
                 let body = self.block()?.0;
-                self.loops -= 1;
+                self.loops.pop();
                 self.names.remove(&name);
                 Stmt::For(slot, bound, start, end, body)
             }
             Kind::Name(n) if n == "break" || n == "continue" => {
-                if self.loops == 0 {
-                    return Err(error(at, "loop control outside loop"));
-                }
-                if self.locals.iter().any(|ty| ty.owns_resources()) {
-                    return Err(error(
-                        at,
-                        "loop control with live owned values is not supported yet",
-                    ));
-                }
+                let first = *self
+                    .loops
+                    .last()
+                    .ok_or_else(|| error(at, "loop control outside loop"))?;
+                let drops = (first..self.locals.len())
+                    .rev()
+                    .filter(|&slot| self.locals[slot].owns_resources())
+                    .collect();
                 return Ok((
                     if n == "break" {
-                        Stmt::Break
+                        Stmt::Break(drops)
                     } else {
-                        Stmt::Continue
+                        Stmt::Continue(drops)
                     },
                     true,
                 ));
@@ -500,12 +508,13 @@ impl Body<'_> {
                 self.c.need(Kind::Equal)?;
                 let x = self.expr(0)?;
                 Self::check(&x, self.locals[slot], "assignment")?;
-                if self.locals[slot].owns_resources() {
+                if self.locals[slot].owns_resources() && matches!(x.kind, ExprKind::Local(_)) {
                     return Err(error(
                         at,
-                        "owned bindings cannot be reassigned; mutate them through a checked operation",
+                        "owned values cannot be copied during reassignment",
                     ));
                 }
+                self.moved.remove(&slot);
                 Stmt::Set(slot, x)
             }
             _ => return Err(error(at, "expected statement")),
@@ -577,6 +586,9 @@ pub fn parse(source: &str) -> Result<Program> {
                 } else {
                     Type::Int
                 };
+                if t == Type::Buffer {
+                    return Err(c.err("Buffer requires a Result wrapper"));
+                }
                 params.push((n, t));
                 if params.len() > 8 {
                     return Err(c.err("runtime supports up to eight parameters"));
@@ -595,6 +607,9 @@ pub fn parse(source: &str) -> Result<Program> {
             return Err(c.err("main must take no parameters and have no return annotation"));
         }
         let ret = if annotated { c.ty()? } else { Type::Int };
+        if ret == Type::Buffer {
+            return Err(c.err("Buffer requires a Result wrapper"));
+        }
         let body = c.i;
         c.need(Kind::LBrace)?;
         let mut depth = 1;
@@ -637,7 +652,7 @@ pub fn parse(source: &str) -> Result<Program> {
             locals: Vec::new(),
             local_names: Vec::new(),
             result,
-            loops: 0,
+            loops: Vec::new(),
             nesting: 0,
             moved: HashSet::new(),
         };
@@ -700,7 +715,7 @@ fn optimize_block(block: &mut Vec<Stmt>) {
                 }
                 optimize_block(body);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Drop(_) => {}
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Drop(_) => {}
         }
         output.push(statement);
     }

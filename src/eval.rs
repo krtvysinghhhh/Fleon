@@ -143,11 +143,18 @@ impl<'a> Eval<'a> {
                         }));
                     }
                     "bufferNew" => {
+                        let capacity = integer(0);
+                        let mut data = Vec::new();
+                        let error = if capacity < 0 || capacity > (isize::MAX / 8) as i64 {
+                            5
+                        } else if data.try_reserve_exact(capacity as usize).is_err() {
+                            6
+                        } else {
+                            0
+                        };
                         return Ok(Value::BufferResult {
-                            data: Rc::new(RefCell::new(Vec::with_capacity(
-                                integer(0).max(0) as usize
-                            ))),
-                            error: if integer(0) < 0 { 5 } else { 0 },
+                            data: Rc::new(RefCell::new(data)),
+                            error,
                         });
                     }
                     "bufferError" => {
@@ -163,7 +170,11 @@ impl<'a> Eval<'a> {
                         if *error != 0 {
                             return Ok(result(0, *error));
                         }
-                        data.borrow_mut().push(integer(1));
+                        let mut data = data.borrow_mut();
+                        if data.try_reserve(1).is_err() {
+                            return Ok(result(0, 6));
+                        }
+                        data.push(integer(1));
                         return Ok(result(integer(1), 0));
                     }
                     "bufferLen" => {
@@ -277,8 +288,16 @@ impl<'a> Eval<'a> {
                     });
                 }
                 Stmt::Return(e) => return Ok(Flow::Return(self.expr(e, slots, depth + 1)?)),
-                Stmt::Break => return Ok(Flow::Break),
-                Stmt::Continue => return Ok(Flow::Continue),
+                Stmt::Break(drops) | Stmt::Continue(drops) => {
+                    for &slot in drops {
+                        slots[slot] = None;
+                    }
+                    return Ok(if matches!(stmt, Stmt::Break(_)) {
+                        Flow::Break
+                    } else {
+                        Flow::Continue
+                    });
+                }
                 Stmt::Drop(slot) => slots[*slot] = None,
                 Stmt::If(e, yes, no) => {
                     let selected = if self.expr(e, slots, depth + 1)?.boolean() {

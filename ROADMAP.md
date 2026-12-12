@@ -3,7 +3,10 @@
 ## Current acceptance status
 
 The branch-move and possible-move fixtures extend milestone 7 with ownership
-joins after conditional returns. Milestone 7 remains partial.
+joins after conditional returns. Memory fixtures additionally cover loop-local
+moves, break/continue destruction, temporary cleanup, fresh-result reassignment
+and argument-order checks. Milestone 7 remains partial; hosted verification
+of these changes is pending.
 
 The 26 rows below track the original goals through the owned-move checkpoint [d59efea](https://github.com/krtvysinghhhh/Fleon/commit/d59efeadef9ef32db0e7689a079a673266384a77). Its [hosted CI run](https://github.com/krtvysinghhhh/Fleon/actions/runs/47312929106) passed the compiler, native/WebAssembly runtime, memory, sanitizer, and tooling gates on macOS ARM64, Linux x86-64, and Windows x86-64. A status of Verified applies only to the boundary stated in that row. Open rows have no feature acceptance run. No external blocker is known unless identified in the row.
 

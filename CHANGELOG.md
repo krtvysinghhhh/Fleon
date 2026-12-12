@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added branch ownership joins, loop-local moves, break and continue cleanup,
+  and safe fresh-result reassignment.
+- Fixed temporary buffer leaks, argument-order ownership checks, and
+  WebAssembly index and allocation-width handling.
+
 - Added generic result type syntax for the first supported instantiations,
   preserving `IntResult` as a compatibility alias.
 - Added a uniquely owned heap `Buffer` with checked growth, recoverable

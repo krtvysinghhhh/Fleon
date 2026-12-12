@@ -4,7 +4,8 @@ Branch ownership joins now retain moves from paths that can reach the next
 statement. The branch-move and possible-move fixtures exercise the accepted
 and rejected cases across the evaluator, native executables and WebAssembly.
 
-Next, replace the flat type enumeration with per-program interned structural
-type identities. Preserve the existing IntResult spelling and shared IR.
-General results, options, loop ownership, references and nested heap values
-are still required for P0 acceptance.
+Loop-local moves, break/continue cleanup, fresh-result reassignment, temporary
+destruction and argument-order diagnostics are implemented. Large Wasm indexes
+no longer truncate. General loop-carried moves, structural type identities,
+general results/options, references and nested heap values remain required for
+P0 acceptance. Next: intern structural types with a per-program type table.

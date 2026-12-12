@@ -94,6 +94,13 @@ fn main() {
             "use_after_move": """fn use(a: Result<Buffer, Int>) -> Int { return bufferLen(a) }
 fn main() { let a = bufferNew(1) let n = use(a) print(bufferLen(a)) }""",
             "immutable": "fn main() { let a = bufferNew(1) print(valueOr(bufferPush(a, 1), 0)) }",
+            "argument_order": """fn use(a: Result<Buffer, Int>, n: Int) -> Int { return n }
+fn main() { let a = bufferNew(1) print(use(a, bufferLen(a))) }""",
+            "borrow_conflict": """fn use(a: Result<Buffer, Int>) -> Int { return bufferLen(a) }
+fn main() { let a = bufferNew(1) print(errorCode(bufferGet(a, use(a)))) }""",
+            "condition_move": """fn use(a: Result<Buffer, Int>) -> Int { return bufferLen(a) }
+fn main() { let a = bufferNew(1) while use(a) == 0 {} }""",
+            "bare_buffer": "fn invalid(a: Buffer) -> Int { return 0 } fn main() {}",
         }
         for name, source in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
@@ -101,7 +108,50 @@ fn main() { let a = bufferNew(1) let n = use(a) print(bufferLen(a)) }""",
                 path.write_text(source)
                 run = subprocess.run([COMPILER, "eval", path], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 1)
-                self.assertTrue("owned" in run.stderr or "mutable" in run.stderr, run.stderr)
+                self.assertTrue(any(word in run.stderr for word in ("owned", "mutable", "Buffer")), run.stderr)
+
+    def test_loop_edges_temporary_drops_and_reassignment(self):
+        source = """fn consume(a: Result<Buffer, Int>) -> Int { return bufferLen(a) }
+fn main() {
+    var outer = bufferNew(1)
+    for i in range(0, 100) {
+        var a = bufferNew(2)
+        let pushed = bufferPush(a, i)
+        if i < 3 { continue }
+        if i == 5 { break }
+        print(consume(a))
+        outer = bufferNew(3)
+    }
+    print(bufferLen(outer))
+    print(isOk(bufferNew(2)))
+    print(consume(bufferNew(2)))
+    let x = bufferPush(outer, 10)
+    print(errorCode(bufferGet(outer, 4294967296)))
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "edges.fl"
+            path.write_text(source)
+            expected = b"1\n1\n0\ntrue\n0\n7\n"
+            run = subprocess.run([COMPILER, "eval", path], capture_output=True)
+            self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+            for backend in ("native", "wasm"):
+                output = directory / ("edges.wasm" if backend == "wasm" else "edges")
+                self.compile(path, backend, output)
+                run = self.execute(backend, output)
+                self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+                for threshold in (0, 1, 3, 6):
+                    failed = self.execute(backend, output, threshold)
+                    self.assertEqual(failed.returncode, 0, failed.stderr)
+            if os.name != "nt":
+                output = directory / "edges-sanitized"
+                self.compile(path, "native", output, {"FLEON_SANITIZE": "1"})
+                run = self.execute("native", output, env={
+                    "ASAN_OPTIONS": f"detect_leaks={int(sys.platform != 'darwin')}:halt_on_error=1",
+                    "UBSAN_OPTIONS": "halt_on_error=1",
+                })
+                self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     @unittest.skipIf(os.name == "nt", "Clang sanitizer flags are unavailable in this gate")
     def test_generated_native_code_under_sanitizers(self):

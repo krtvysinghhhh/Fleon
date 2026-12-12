@@ -59,19 +59,24 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2])
     memory.setBigInt64(errorPointer, error, true);
   },
   fleon_alloc(size) {
-    size = (size + 7) & ~7;
+    size = Math.ceil((size >>> 0) / 8) * 8;
+    if (!size || size >= 2 ** 32) return 0;
     if (allocationCount >= failAfter) return 0;
     const available = free.findIndex(block => block.size >= size);
     let pointer;
     if (available >= 0) {
-      ({pointer} = free.splice(available, 1)[0]);
+      const block = free[available];
+      pointer = block.pointer;
+      if (block.size === size) free.splice(available, 1);
+      else { block.pointer += size; block.size -= size; }
     } else {
       if (!heap) {
         const base = instance.exports.__heap_base;
         heap = Number(base instanceof WebAssembly.Global ? base.value : base);
       }
-      pointer = (heap + 7) & ~7;
+      pointer = Math.ceil(heap / 8) * 8;
       const next = pointer + size;
+      if (next > 2 ** 32) return 0;
       const pages = Math.ceil((next - instance.exports.memory.buffer.byteLength) / 65536);
       if (pages > 0) {
         try { instance.exports.memory.grow(pages); } catch { return 0; }
@@ -83,9 +88,10 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2])
     return pointer;
   },
   fleon_free(pointer, size) {
+    pointer >>>= 0;
     if (!pointer) return;
     const actual = allocations.get(pointer);
-    if (actual === undefined || actual !== ((size + 7) & ~7)) fail(70, "invalid or duplicate allocation release");
+    if (actual === undefined || actual !== Math.ceil((size >>> 0) / 8) * 8) fail(70, "invalid or duplicate allocation release");
     allocations.delete(pointer);
     free.push({pointer, size: actual});
   },

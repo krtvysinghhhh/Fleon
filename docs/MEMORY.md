@@ -3,7 +3,8 @@
 Fleon's first enforced ownership boundary covers `Result<Buffer, Int>`.
 `Int`, `Bool`, immutable literal `Text`, and integer results are copyable.
 A successful buffer result uniquely owns its allocation. Direct copies,
-reassignment, comparison, and printing are compile-time errors. Passing one to
+comparison, and printing are compile-time errors. Mutable owners may be
+reassigned from fresh results. Passing one to
 an owned user-function parameter or returning one transfers ownership; the
 source becomes moved and any later use is a compile-time error.
 
@@ -32,6 +33,7 @@ allocations.
 This is not yet a complete language-wide memory-safety claim. `Buffer` is the
 only exposed owning heap type. Borrowed parameters, user-defined structs, general
 references, nested owned collections, recursive values, closures, and FFI are
-outside this verified boundary. The compiler conservatively rejects `break` or
-`continue` in functions with live owned locals and rejects ownership moves
-inside loops until cleanup and loop-carried state are encoded on those edges.
+outside this verified boundary. Break and continue destroy owners declared
+inside the exited loop. Loop-local moves are supported; moving a value declared
+outside the innermost loop is rejected. Argument moves are checked in evaluation
+order, and temporary owners used by read-only builtins are destroyed after use.

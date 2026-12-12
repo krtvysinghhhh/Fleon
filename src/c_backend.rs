@@ -81,7 +81,7 @@ static I value_or(IntResult r, I fallback) { return is_ok(r) ? r.value : fallbac
 static I error_code(IntResult r) { return r.error; }
 static BufferResult buffer_error(I code) { BufferResult r = {0,0,0,code > 0 ? code : 1}; return r; }
 static BufferResult buffer_new(I capacity) {
-    if (capacity < 0 || (Size)capacity > ((Size)-1)/sizeof(I)) return buffer_error(5);
+    if (capacity < 0 || capacity > (I)(((Size)-1)/sizeof(I))) return buffer_error(5);
     BufferResult r = {0,0,(Size)capacity,0};
     if (r.capacity) {
         r.data = fleon_alloc(r.capacity*sizeof(I));
@@ -105,7 +105,7 @@ static IntResult buffer_push(BufferResult *r, I value) {
 }
 static I buffer_len(BufferResult r) { return r.error ? 0 : (I)r.length; }
 static IntResult buffer_get(BufferResult r, I index) {
-    return r.error ? error_int(r.error) : index < 0 || (Size)index >= r.length ? error_int(7) : ok_int(r.data[index]);
+    return r.error ? error_int(r.error) : index < 0 || index >= (I)r.length ? error_int(7) : ok_int(r.data[index]);
 }
 static int buffer_is_ok(BufferResult r) { return r.error == 0; }
 static I buffer_error_code(BufferResult r) { return r.error; }
@@ -186,7 +186,7 @@ impl Lower<'_> {
                 format!("((Text){{(const unsigned char *)\"{lit}\",{}}})", s.len())
             }
             Local(n) => format!("v{n}"),
-            MoveLocal(n) => format!("take_buffer(&v{n})"),
+            MoveLocal(n) => self.temp(e.ty, &format!("take_buffer(&v{n})")),
             Call(n, args) => {
                 let lowered = args.iter().map(|a| self.expr(a)).collect::<Vec<_>>();
                 let args_text = lowered.join(",");
@@ -218,7 +218,15 @@ impl Lower<'_> {
                 } else {
                     args_text
                 };
-                self.temp(e.ty, &format!("{name}({call_args})"))
+                let result = self.temp(e.ty, &format!("{name}({call_args})"));
+                if matches!(n.as_str(), "isOk" | "errorCode" | "bufferLen" | "bufferGet") {
+                    for (arg, lowered) in args.iter().zip(&lowered) {
+                        if arg.ty.owns_resources() && !matches!(arg.kind, Local(_)) {
+                            writeln!(self.c, "drop_buffer(&{lowered});").unwrap();
+                        }
+                    }
+                }
+                result
             }
             Unary(op, arg) => {
                 let a = self.expr(arg);
@@ -274,6 +282,9 @@ impl Lower<'_> {
             match s {
                 Stmt::Set(slot, e) => {
                     let x = self.expr(e);
+                    if e.ty.owns_resources() {
+                        writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
+                    }
                     writeln!(self.c, "v{slot} = {x};").unwrap();
                 }
                 Stmt::Print(e) => {
@@ -323,8 +334,16 @@ impl Lower<'_> {
                     self.block(body);
                     self.c.push_str("}\n");
                 }
-                Stmt::Break => self.c.push_str("break;\n"),
-                Stmt::Continue => self.c.push_str("continue;\n"),
+                Stmt::Break(drops) | Stmt::Continue(drops) => {
+                    for slot in drops {
+                        writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
+                    }
+                    self.c.push_str(if matches!(s, Stmt::Break(_)) {
+                        "break;\n"
+                    } else {
+                        "continue;\n"
+                    });
+                }
                 Stmt::Drop(slot) => writeln!(self.c, "drop_buffer(&v{slot});").unwrap(),
             }
         }

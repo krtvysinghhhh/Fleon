@@ -45,13 +45,13 @@ void *fleon_alloc(size_t size) {
 
 void fleon_free(void *pointer, size_t size) {
     if (!pointer) return;
-    struct Allocation *allocation = (struct Allocation *)pointer - 1;
     struct Allocation **link = &allocations;
-    while (*link && *link != allocation) link = &(*link)->next;
-    if (!*link || allocation->size != size) {
+    while (*link && (void *)(*link + 1) != pointer) link = &(*link)->next;
+    if (!*link || (*link)->size != size) {
         fputs("fleon: invalid or duplicate allocation release\n", stderr);
         exit(70);
     }
+    struct Allocation *allocation = *link;
     *link = allocation->next;
     free(allocation);
 }
