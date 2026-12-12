@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Interned structural type identities and recursive ownership classification.
+
 - Added branch ownership joins, loop-local moves, break and continue cleanup,
   and safe fresh-result reassignment.
 - Fixed temporary buffer leaks, argument-order ownership checks, and

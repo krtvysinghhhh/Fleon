@@ -3,7 +3,9 @@ mod driver;
 mod eval;
 mod ir;
 mod modules;
+mod types;
 use std::{env, path::Path, process::ExitCode};
+use types::Type;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
@@ -216,31 +218,6 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Type {
-    Int,
-    Bool,
-    Text,
-    IntResult,
-    Buffer,
-    BufferResult,
-}
-impl Type {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Int => "Int",
-            Self::Bool => "Bool",
-            Self::Text => "Text",
-            Self::IntResult => "IntResult",
-            Self::Buffer => "Buffer",
-            Self::BufferResult => "Result<Buffer, Int>",
-        }
-    }
-
-    fn owns_resources(self) -> bool {
-        matches!(self, Self::Buffer | Self::BufferResult)
-    }
-}
 #[derive(Clone, Debug, PartialEq)]
 enum Output {
     Text(String),

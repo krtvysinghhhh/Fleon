@@ -5,10 +5,14 @@
 The branch-move and possible-move fixtures extend milestone 7 with ownership
 joins after conditional returns. Memory fixtures additionally cover loop-local
 moves, break/continue destruction, temporary cleanup, fresh-result reassignment
-and argument-order checks. Milestone 7 remains partial; hosted verification
-of these changes is pending.
+and argument-order checks. Milestone 7 remains partial. These changes passed
+[hosted CI](https://github.com/krtvysinghhhh/Fleon/actions/runs/48986456390)
+at [f100344](https://github.com/krtvysinghhhh/Fleon/commit/f10034410ea23601e538c4dfd4a97a7ae94eeb48).
+The subsequent structural type-table checkpoint interns nested Result and Option
+identities and classifies ownership recursively; general runtime layouts remain
+open. Its local suite has passed, with hosted verification pending.
 
-The 26 rows below track the original goals through the owned-move checkpoint [d59efea](https://github.com/krtvysinghhhh/Fleon/commit/d59efeadef9ef32db0e7689a079a673266384a77). Its [hosted CI run](https://github.com/krtvysinghhhh/Fleon/actions/runs/47312929106) passed the compiler, native/WebAssembly runtime, memory, sanitizer, and tooling gates on macOS ARM64, Linux x86-64, and Windows x86-64. A status of Verified applies only to the boundary stated in that row. Open rows have no feature acceptance run. No external blocker is known unless identified in the row.
+The 26 rows below track the original goals through the verified ownership checkpoint above. Hosted CI passed the compiler, native/WebAssembly runtime, memory, sanitizer, and tooling gates on macOS ARM64, Linux x86-64, and Windows x86-64. A status of Verified applies only to the boundary stated in that row. Open rows have no feature acceptance run. No external blocker is known unless identified in the row.
 
 Reproduce the common gate with `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` and `cargo build --release`. The hosted gate also runs 48 unit tests, native compiler/runtime/debug integrations, nine fixtures per backend, 200 generated checks, 500 deterministic mutations, package/editor/release checks, and the native/WebAssembly memory suite. See [engineering checkpoint](ENGINEERING.md) and [CI definition](.github/workflows/verify.yml) for commands.
 

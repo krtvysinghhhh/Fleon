@@ -1,0 +1,2 @@
+fn invalid(a: Option<Result<Buffer, Int>>) -> Int { return 0 }
+fn main() {}

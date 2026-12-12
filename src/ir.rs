@@ -1,10 +1,12 @@
 use super::{Kind, Token, Type, error, lex};
+use crate::types::{TypeKind, Types};
 use std::collections::{HashMap, HashSet};
 
 type Result<T> = std::result::Result<T, String>;
 struct Cursor<'a> {
     tokens: &'a [Token],
     i: usize,
+    types: &'a mut Types,
 }
 impl Cursor<'_> {
     fn kind(&self) -> &Kind {
@@ -46,22 +48,24 @@ impl Cursor<'_> {
         }
         let at = self.tokens[self.i].at;
         match self.name()?.as_str() {
-            "Int" => Ok(Type::Int),
-            "Bool" => Ok(Type::Bool),
-            "Text" => Ok(Type::Text),
-            "IntResult" => Ok(Type::IntResult),
-            "Buffer" => Ok(Type::Buffer),
+            "Int" => Ok(Type::INT),
+            "Bool" => Ok(Type::BOOL),
+            "Text" => Ok(Type::TEXT),
+            "IntResult" => Ok(Type::INT_RESULT),
+            "Buffer" => Ok(Type::BUFFER),
             "Result" => {
                 self.need(Kind::Less)?;
                 let value = self.type_at_depth(depth + 1)?;
                 self.need(Kind::Comma)?;
                 let error_ty = self.type_at_depth(depth + 1)?;
                 self.need(Kind::Greater)?;
-                match (value, error_ty) {
-                    (Type::Int, Type::Int) => Ok(Type::IntResult),
-                    (Type::Buffer, Type::Int) => Ok(Type::BufferResult),
-                    _ => Err(error(at, "unsupported Result type instantiation")),
-                }
+                Ok(self.types.intern(TypeKind::Result(value, error_ty)))
+            }
+            "Option" => {
+                self.need(Kind::Less)?;
+                let value = self.type_at_depth(depth + 1)?;
+                self.need(Kind::Greater)?;
+                Ok(self.types.intern(TypeKind::Option(value)))
             }
             _ => Err(error(at, "unknown type")),
         }
@@ -78,6 +82,7 @@ struct Func {
 #[derive(Debug)]
 pub struct Program {
     pub functions: Vec<Function>,
+    pub types: Types,
 }
 #[derive(Debug)]
 pub struct Function {
@@ -153,13 +158,17 @@ impl Body<'_> {
         self.nesting -= 1;
         result
     }
-    fn check(e: &Expr, ty: Type, role: &str) -> Result<()> {
+    fn check(&self, e: &Expr, ty: Type, role: &str) -> Result<()> {
         if e.ty == ty {
             Ok(())
         } else {
             Err(error(
                 e.at,
-                &format!("expected {} {role}, found {}", ty.label(), e.ty.label()),
+                &format!(
+                    "expected {} {role}, found {}",
+                    self.c.types.label(ty),
+                    self.c.types.label(e.ty)
+                ),
             ))
         }
     }
@@ -174,32 +183,40 @@ impl Body<'_> {
         }
         self.c.i += 1;
         let (ty, kind) = match token {
-            Kind::Number(n) => (Type::Int, ExprKind::Int(n)),
-            Kind::Bool(b) => (Type::Bool, ExprKind::Bool(b)),
+            Kind::Number(n) => (Type::INT, ExprKind::Int(n)),
+            Kind::Bool(b) => (Type::BOOL, ExprKind::Bool(b)),
             Kind::Text(s) => {
                 if s.contains('\0') {
                     return Err(error(at, "embedded NUL in runtime text"));
                 }
-                (Type::Text, ExprKind::Text(s))
+                (Type::TEXT, ExprKind::Text(s))
             }
             Kind::Name(n) if self.c.eat(&Kind::LParen) => {
                 let polymorphic_result = matches!(n.as_str(), "isOk" | "errorCode");
                 let (params, ty, user_call) = match n.as_str() {
-                    "argInt" => (vec![Type::Int], Type::Int, false),
-                    "readInt" | "argc" => (vec![], Type::Int, false),
-                    "tryReadInt" => (vec![], Type::IntResult, false),
-                    "okInt" | "errorInt" => (vec![Type::Int], Type::IntResult, false),
+                    "argInt" => (vec![Type::INT], Type::INT, false),
+                    "readInt" | "argc" => (vec![], Type::INT, false),
+                    "tryReadInt" => (vec![], Type::INT_RESULT, false),
+                    "okInt" | "errorInt" => (vec![Type::INT], Type::INT_RESULT, false),
                     "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
-                        (vec![Type::Int, Type::Int], Type::IntResult, false)
+                        (vec![Type::INT, Type::INT], Type::INT_RESULT, false)
                     }
-                    "isOk" => (vec![], Type::Bool, false),
-                    "errorCode" => (vec![], Type::Int, false),
-                    "valueOr" => (vec![Type::IntResult, Type::Int], Type::Int, false),
-                    "bufferNew" => (vec![Type::Int], Type::BufferResult, false),
-                    "bufferError" => (vec![Type::Int], Type::BufferResult, false),
-                    "bufferPush" => (vec![Type::BufferResult, Type::Int], Type::IntResult, false),
-                    "bufferLen" => (vec![Type::BufferResult], Type::Int, false),
-                    "bufferGet" => (vec![Type::BufferResult, Type::Int], Type::IntResult, false),
+                    "isOk" => (vec![], Type::BOOL, false),
+                    "errorCode" => (vec![], Type::INT, false),
+                    "valueOr" => (vec![Type::INT_RESULT, Type::INT], Type::INT, false),
+                    "bufferNew" => (vec![Type::INT], Type::BUFFER_RESULT, false),
+                    "bufferError" => (vec![Type::INT], Type::BUFFER_RESULT, false),
+                    "bufferPush" => (
+                        vec![Type::BUFFER_RESULT, Type::INT],
+                        Type::INT_RESULT,
+                        false,
+                    ),
+                    "bufferLen" => (vec![Type::BUFFER_RESULT], Type::INT, false),
+                    "bufferGet" => (
+                        vec![Type::BUFFER_RESULT, Type::INT],
+                        Type::INT_RESULT,
+                        false,
+                    ),
                     _ => {
                         let f = self
                             .funcs
@@ -222,9 +239,9 @@ impl Body<'_> {
                         };
                         let mut arg = self.expr(0)?;
                         if let Some(want) = want {
-                            Self::check(&arg, *want, "argument")?;
+                            self.check(&arg, *want, "argument")?;
                             if user_call
-                                && want.owns_resources()
+                                && self.c.types.owns_resources(*want)
                                 && let ExprKind::Local(slot) = arg.kind
                             {
                                 if self.loops.last().is_some_and(|&first| slot < first) {
@@ -251,7 +268,7 @@ impl Body<'_> {
                 }
                 if polymorphic_result {
                     if args.len() != 1
-                        || !matches!(args[0].ty, Type::IntResult | Type::BufferResult)
+                        || !matches!(args[0].ty, Type::INT_RESULT | Type::BUFFER_RESULT)
                     {
                         return Err(error(at, "expected one Result argument"));
                     }
@@ -278,7 +295,7 @@ impl Body<'_> {
                 }
                 if !user_call {
                     for arg in &args {
-                        if arg.ty.owns_resources()
+                        if self.c.types.owns_resources(arg.ty)
                             && let ExprKind::Local(slot) = arg.kind
                             && self.moved.contains(&slot)
                         {
@@ -301,11 +318,11 @@ impl Body<'_> {
             Kind::Bang | Kind::Minus | Kind::Plus => {
                 let x = self.expr(6)?;
                 let ty = if token == Kind::Bang {
-                    Type::Bool
+                    Type::BOOL
                 } else {
-                    Type::Int
+                    Type::INT
                 };
-                Self::check(&x, ty, "operand")?;
+                self.check(&x, ty, "operand")?;
                 (ty, ExprKind::Unary(token, Box::new(x)))
             }
             Kind::LParen => {
@@ -342,21 +359,24 @@ impl Body<'_> {
             self.c.i += 1;
             let right = self.expr(p + 1)?;
             let expected = match op {
-                Kind::Or | Kind::And => Type::Bool,
+                Kind::Or | Kind::And => Type::BOOL,
                 Kind::BangEqual | Kind::EqualEqual => left.ty,
-                _ => Type::Int,
+                _ => Type::INT,
             };
-            if matches!(left.ty, Type::IntResult | Type::BufferResult | Type::Buffer) {
+            if matches!(
+                left.ty,
+                Type::INT_RESULT | Type::BUFFER_RESULT | Type::BUFFER
+            ) {
                 return Err(error(
                     at,
                     "owned or result values must be handled with their typed operations",
                 ));
             }
-            Self::check(&left, expected, "operand")?;
-            Self::check(&right, expected, "operand")?;
+            self.check(&left, expected, "operand")?;
+            self.check(&right, expected, "operand")?;
             left = Expr {
                 at,
-                ty: if p <= 3 { Type::Bool } else { Type::Int },
+                ty: if p <= 3 { Type::BOOL } else { Type::INT },
                 kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
             };
         }
@@ -378,7 +398,7 @@ impl Body<'_> {
                 body.push(stmt);
             }
             for slot in (first_local..this.locals.len()).rev() {
-                if this.locals[slot].owns_resources() {
+                if this.c.types.owns_resources(this.locals[slot]) {
                     body.push(Stmt::Drop(slot));
                 }
             }
@@ -396,7 +416,7 @@ impl Body<'_> {
         let stmt = match k {
             Kind::If => {
                 let condition = self.expr(0)?;
-                Self::check(&condition, Type::Bool, "condition")?;
+                self.check(&condition, Type::BOOL, "condition")?;
                 let incoming = self.moved.clone();
                 let (yes, y) = self.block()?;
                 let then_moves = std::mem::replace(&mut self.moved, incoming);
@@ -424,7 +444,7 @@ impl Body<'_> {
                     .result
                     .ok_or_else(|| error(at, "return outside value function"))?;
                 let value = self.expr(0)?;
-                Self::check(&value, ty, "return value")?;
+                self.check(&value, ty, "return value")?;
                 return Ok((Stmt::Return(value), true));
             }
             Kind::Print => {
@@ -432,7 +452,7 @@ impl Body<'_> {
                 let value = self.expr(0)?;
                 if matches!(
                     value.ty,
-                    Type::IntResult | Type::BufferResult | Type::Buffer
+                    Type::INT_RESULT | Type::BUFFER_RESULT | Type::BUFFER
                 ) {
                     return Err(error(
                         value.at,
@@ -447,7 +467,7 @@ impl Body<'_> {
             Kind::Name(n) if n == "while" => {
                 self.loops.push(self.locals.len());
                 let cond = self.expr(0)?;
-                Self::check(&cond, Type::Bool, "condition")?;
+                self.check(&cond, Type::BOOL, "condition")?;
                 let body = self.block()?.0;
                 self.loops.pop();
                 Stmt::While(cond, body)
@@ -458,14 +478,14 @@ impl Body<'_> {
                 self.c.need(Kind::Name("range".into()))?;
                 self.c.need(Kind::LParen)?;
                 let start = self.expr(0)?;
-                Self::check(&start, Type::Int, "range start")?;
+                self.check(&start, Type::INT, "range start")?;
                 self.c.need(Kind::Comma)?;
                 let end = self.expr(0)?;
-                Self::check(&end, Type::Int, "range end")?;
+                self.check(&end, Type::INT, "range end")?;
                 self.c.need(Kind::RParen)?;
-                let slot = self.bind(name.clone(), Type::Int, false)?;
+                let slot = self.bind(name.clone(), Type::INT, false)?;
                 let bound = self.locals.len();
-                self.locals.push(Type::Int);
+                self.locals.push(Type::INT);
                 self.local_names.push(format!("_range_bound_{bound}"));
                 self.loops.push(self.locals.len());
                 let body = self.block()?.0;
@@ -480,7 +500,7 @@ impl Body<'_> {
                     .ok_or_else(|| error(at, "loop control outside loop"))?;
                 let drops = (first..self.locals.len())
                     .rev()
-                    .filter(|&slot| self.locals[slot].owns_resources())
+                    .filter(|&slot| self.c.types.owns_resources(self.locals[slot]))
                     .collect();
                 return Ok((
                     if n == "break" {
@@ -507,8 +527,10 @@ impl Body<'_> {
                 }
                 self.c.need(Kind::Equal)?;
                 let x = self.expr(0)?;
-                Self::check(&x, self.locals[slot], "assignment")?;
-                if self.locals[slot].owns_resources() && matches!(x.kind, ExprKind::Local(_)) {
+                self.check(&x, self.locals[slot], "assignment")?;
+                if self.c.types.owns_resources(self.locals[slot])
+                    && matches!(x.kind, ExprKind::Local(_))
+                {
                     return Err(error(
                         at,
                         "owned values cannot be copied during reassignment",
@@ -525,7 +547,7 @@ impl Body<'_> {
         let name = self.c.name()?;
         self.c.need(Kind::Equal)?;
         let e = self.expr(0)?;
-        if e.ty.owns_resources() && matches!(e.kind, ExprKind::Local(_)) {
+        if self.c.types.owns_resources(e.ty) && matches!(e.kind, ExprKind::Local(_)) {
             return Err(error(
                 e.at,
                 "owned values cannot be copied; return them to transfer ownership",
@@ -538,9 +560,11 @@ impl Body<'_> {
 
 pub fn parse(source: &str) -> Result<Program> {
     let tokens = lex(source)?;
+    let mut types = Types::default();
     let mut c = Cursor {
         tokens: &tokens,
         i: 0,
+        types: &mut types,
     };
     let mut order = Vec::new();
     let mut funcs = HashMap::new();
@@ -584,10 +608,10 @@ pub fn parse(source: &str) -> Result<Program> {
                 let t = if c.eat(&Kind::Colon) {
                     c.ty()?
                 } else {
-                    Type::Int
+                    Type::INT
                 };
-                if t == Type::Buffer {
-                    return Err(c.err("Buffer requires a Result wrapper"));
+                if !t.materializable() {
+                    return Err(c.err(&format!("{} has no runtime layout yet", c.types.label(t))));
                 }
                 params.push((n, t));
                 if params.len() > 8 {
@@ -606,9 +630,9 @@ pub fn parse(source: &str) -> Result<Program> {
         if main && (!params.is_empty() || annotated) {
             return Err(c.err("main must take no parameters and have no return annotation"));
         }
-        let ret = if annotated { c.ty()? } else { Type::Int };
-        if ret == Type::Buffer {
-            return Err(c.err("Buffer requires a Result wrapper"));
+        let ret = if annotated { c.ty()? } else { Type::INT };
+        if !ret.materializable() {
+            return Err(c.err(&format!("{} has no runtime layout yet", c.types.label(ret))));
         }
         let body = c.i;
         c.need(Kind::LBrace)?;
@@ -646,6 +670,7 @@ pub fn parse(source: &str) -> Result<Program> {
             c: Cursor {
                 tokens: &tokens,
                 i: f.body,
+                types: &mut types,
             },
             funcs: &funcs,
             names: HashMap::new(),
@@ -673,7 +698,7 @@ pub fn parse(source: &str) -> Result<Program> {
             body,
         });
     }
-    Ok(Program { functions })
+    Ok(Program { functions, types })
 }
 
 /// Fold only total operations on literal operands. Overflow and division by

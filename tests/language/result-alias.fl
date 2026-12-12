@@ -1,0 +1,3 @@
+fn checked(n: Int) -> Result<Int, Int> { return tryAdd(n, 1) }
+fn legacy(n: IntResult) -> Int { return valueOr(n, 0) }
+fn main() { print(legacy(checked(41))) }

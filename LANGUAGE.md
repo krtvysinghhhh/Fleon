@@ -70,6 +70,12 @@ caller. The compiler inserts destruction at scope and function exits,
 including early returns, break and continue. Loop-local values may move into
 functions; moving values declared outside the innermost loop remains rejected.
 
+Type identities are interned per program. The structural type parser accepts
+nested `Result<T, E>` and `Option<T>` forms for analysis, but declarations
+using an unsupported runtime layout produce a compile-time diagnostic. The
+implemented result layouts remain `Result<Int, Int>` (also spelled
+`IntResult`) and `Result<Buffer, Int>`.
+
 ## Output
 
 `print(value)` accepts `Int`, `Bool`, or `Text` and writes the value followed

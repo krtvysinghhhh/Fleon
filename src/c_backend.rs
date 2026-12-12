@@ -2,6 +2,7 @@
 //! expression becomes a separate statement, including function arguments.
 use crate::ir::{Expr, ExprKind, Function, Program, Stmt};
 use crate::modules::SourceMap;
+use crate::types::Types;
 use crate::{Kind, Type};
 use std::fmt::Write;
 
@@ -118,12 +119,13 @@ static void drop_buffer(BufferResult *r) {
 
 fn ty(t: Type) -> &'static str {
     match t {
-        Type::Int => "I",
-        Type::Bool => "int",
-        Type::Text => "Text",
-        Type::IntResult => "IntResult",
-        Type::BufferResult => "BufferResult",
-        Type::Buffer => unreachable!("Buffer is not directly materialized"),
+        Type::INT => "I",
+        Type::BOOL => "int",
+        Type::TEXT => "Text",
+        Type::INT_RESULT => "IntResult",
+        Type::BUFFER_RESULT => "BufferResult",
+        Type::BUFFER => unreachable!("Buffer is not directly materialized"),
+        _ => unreachable!("unsupported runtime layout rejected during analysis"),
     }
 }
 
@@ -147,6 +149,7 @@ struct Lower<'a> {
     next: usize,
     map: Option<&'a SourceMap>,
     owned: Vec<usize>,
+    types: &'a Types,
 }
 
 impl Lower<'_> {
@@ -201,10 +204,10 @@ impl Lower<'_> {
                     "trySub" => "try_sub".into(),
                     "tryMul" => "try_mul".into(),
                     "tryDiv" => "try_quot".into(),
-                    "isOk" if args[0].ty == Type::BufferResult => "buffer_is_ok".into(),
+                    "isOk" if args[0].ty == Type::BUFFER_RESULT => "buffer_is_ok".into(),
                     "isOk" => "is_ok".into(),
                     "valueOr" => "value_or".into(),
-                    "errorCode" if args[0].ty == Type::BufferResult => "buffer_error_code".into(),
+                    "errorCode" if args[0].ty == Type::BUFFER_RESULT => "buffer_error_code".into(),
                     "errorCode" => "error_code".into(),
                     "bufferNew" => "buffer_new".into(),
                     "bufferError" => "buffer_error".into(),
@@ -221,7 +224,7 @@ impl Lower<'_> {
                 let result = self.temp(e.ty, &format!("{name}({call_args})"));
                 if matches!(n.as_str(), "isOk" | "errorCode" | "bufferLen" | "bufferGet") {
                     for (arg, lowered) in args.iter().zip(&lowered) {
-                        if arg.ty.owns_resources() && !matches!(arg.kind, Local(_)) {
+                        if self.types.owns_resources(arg.ty) && !matches!(arg.kind, Local(_)) {
                             writeln!(self.c, "drop_buffer(&{lowered});").unwrap();
                         }
                     }
@@ -240,7 +243,7 @@ impl Lower<'_> {
             Binary(op, left, right) => {
                 let a = self.expr(left);
                 if matches!(op, Kind::And | Kind::Or) {
-                    let result = self.temp(Type::Bool, &a);
+                    let result = self.temp(Type::BOOL, &a);
                     let invert = if *op == Kind::Or { "!" } else { "" };
                     writeln!(self.c, "if ({invert}{result}) {{").unwrap();
                     let b = self.expr(right);
@@ -253,7 +256,7 @@ impl Lower<'_> {
                     Kind::Minus => format!("sub({a},{b})"),
                     Kind::Star => format!("mul({a},{b})"),
                     Kind::Slash => format!("quot({a},{b})"),
-                    Kind::EqualEqual | Kind::BangEqual if left.ty == Type::Text => {
+                    Kind::EqualEqual | Kind::BangEqual if left.ty == Type::TEXT => {
                         format!(
                             "{}same_text({a},{b})",
                             if *op == Kind::BangEqual { "!" } else { "" }
@@ -282,7 +285,7 @@ impl Lower<'_> {
             match s {
                 Stmt::Set(slot, e) => {
                     let x = self.expr(e);
-                    if e.ty.owns_resources() {
+                    if self.types.owns_resources(e.ty) {
                         writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
                     }
                     writeln!(self.c, "v{slot} = {x};").unwrap();
@@ -290,16 +293,17 @@ impl Lower<'_> {
                 Stmt::Print(e) => {
                     let arg = self.expr(e);
                     match e.ty {
-                        Type::Int => writeln!(self.c,"fleon_print_int({arg});"),
-                        Type::Bool => writeln!(self.c,"fleon_print_text((const unsigned char *)({arg} ? \"true\" : \"false\"), {arg} ? 4 : 5);"),
-                        Type::Text => writeln!(self.c,"fleon_print_text(({arg}).data, ({arg}).size);"),
-                        Type::IntResult => unreachable!("IntResult cannot be printed"),
-                        Type::Buffer | Type::BufferResult => unreachable!("owned values cannot be printed"),
+                        Type::INT => writeln!(self.c,"fleon_print_int({arg});"),
+                        Type::BOOL => writeln!(self.c,"fleon_print_text((const unsigned char *)({arg} ? \"true\" : \"false\"), {arg} ? 4 : 5);"),
+                        Type::TEXT => writeln!(self.c,"fleon_print_text(({arg}).data, ({arg}).size);"),
+                        Type::INT_RESULT => unreachable!("IntResult cannot be printed"),
+                        Type::BUFFER | Type::BUFFER_RESULT => unreachable!("owned values cannot be printed"),
+                        _ => unreachable!("unsupported runtime layout"),
                     }.unwrap();
                 }
                 Stmt::Return(e) => {
                     let mut arg = self.expr(e);
-                    if e.ty == Type::BufferResult
+                    if e.ty == Type::BUFFER_RESULT
                         && let ExprKind::Local(slot) = e.kind
                     {
                         arg = format!("take_buffer(&v{slot})");
@@ -370,6 +374,7 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         next: 0,
         map,
         owned: Vec::new(),
+        types: &program.types,
     };
     for f in &program.functions {
         writeln!(out.c, "{};", signature(f)).unwrap();
@@ -390,10 +395,10 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
             .locals
             .iter()
             .enumerate()
-            .filter_map(|(slot, ty)| ty.owns_resources().then_some(slot))
+            .filter_map(|(slot, ty)| program.types.owns_resources(*ty).then_some(slot))
             .collect();
         for (i, local) in f.locals.iter().enumerate().skip(f.params) {
-            if local.owns_resources() {
+            if program.types.owns_resources(*local) {
                 writeln!(out.c, "{} v{i} = buffer_error(1);", ty(*local)).unwrap();
             } else {
                 writeln!(out.c, "{} v{i};", ty(*local)).unwrap();
