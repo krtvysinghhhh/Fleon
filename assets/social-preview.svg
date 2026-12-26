@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Fleon">
+  <defs>
+    <style>
+      .bg { fill: #111418; }
+      .fg { fill: #f3f1ec; font-family: Georgia, 'Times New Roman', serif; }
+      .muted { fill: #a8a29a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .line { stroke: #3a3f45; stroke-width: 1; }
+    </style>
+  </defs>
+  <rect class="bg" width="1280" height="640"/>
+  <line class="line" x1="96" y1="430" x2="1184" y2="430"/>
+  <text class="fg" x="96" y="270" font-size="112" letter-spacing="1">Fleon</text>
+  <text class="muted" x="98" y="338" font-size="28">experimental programming language and compiler</text>
+  <text class="muted" x="96" y="500" font-size="22">typed IR  ·  native executables  ·  WebAssembly output</text>
+</svg>

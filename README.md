@@ -1,10 +1,33 @@
 # Fleon
 
-Fleon is an experimental, native-compiled programming language. Its initial direction is a small, safe core with a clear path to richer systems programming features.
+An experimental programming language and compiler with a typed intermediate representation, host-native executables, and WebAssembly output.
 
-## Current prototype
+<p>
+  <a href="https://github.com/krtvysinghhhh/Fleon/actions/workflows/verify.yml"><img src="https://github.com/krtvysinghhhh/Fleon/actions/workflows/verify.yml/badge.svg?branch=main" alt="Verify compiler"></a>
+  <img src="https://img.shields.io/badge/status-experimental-7a5c2e" alt="Status">
+  <img src="https://img.shields.io/badge/license-Apache--2.0-2f3a4a" alt="License">
+</p>
 
-`fleonc` compiles the supported Fleon subset into a host-native executable:
+## Overview
+
+Fleon is a small systems-oriented language under active development. The compiler checks every function into a typed IR, lowers that IR through a C backend, and produces either a host-native executable or a freestanding WebAssembly module. The same frontend is used for evaluation, formatting, language-server diagnostics, and test tooling.
+
+The project is intentionally narrow: it documents the subset it implements, verifies claims with hosted CI, and marks unsupported language features as unsupported.
+
+## What is implemented
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Frontend | Implemented | Lexer/parser, module loading, semantic checks, typed IR. |
+| Native code generation | Implemented | Typed IR lowered to C, then compiled with the host C toolchain. |
+| WebAssembly output | Implemented | Freestanding C lowering + `wasm-ld`; runs under the documented Node host. |
+| Runtime subset | Implemented | Typed functions, recursion, locals, branches, loops, short-circuit logic, checked integer arithmetic, runtime input/args. |
+| Recoverable integer results | Partial | `IntResult` / `Result<Int, Int>` inspection and checked arithmetic/input APIs; no general result propagation. |
+| Owned heap buffer | Partial | `Buffer` / `Result<Buffer, Int>` with move checks, deterministic cleanup, and bounds/allocation failures; no general collections. |
+| Tooling | Implemented | Formatter, fixture test runner, package lock/build helpers, reproducible source-release builder, minimal LSP/editor integration. |
+| Debugging | Partial | `fleonc debug` emits line tables, frames, locals, and a macOS dSYM; stepping coverage is limited. |
+
+## Example
 
 ```fleon
 fn main() {
@@ -12,14 +35,7 @@ fn main() {
 }
 ```
 
-One frontend parses and checks every function into a typed IR. The optimizer
-feeds native and WebAssembly lowering, while the evaluator supports offline
-tooling and tests.
-
-The supported language subset and diagnostic expectations are defined in
-[LANGUAGE.md](LANGUAGE.md) and [DIAGNOSTICS.md](DIAGNOSTICS.md).
-
-### Build and use
+Compile and run:
 
 ```sh
 cargo build --release
@@ -27,90 +43,137 @@ cargo build --release
 ./hello
 ```
 
-For a conditional example, compile `examples/conditions.fl`; it prints `B`.
-`examples/runtime-flow.fl` demonstrates typed runtime functions, recursion,
-arguments, mutable locals, loops, and short-circuit conditions.
-`examples/recover-input.fl` demonstrates retrying after invalid input with a
-typed `IntResult`.
-[examples/owned-buffer.fl](examples/owned-buffer.fl) performs real heap
-allocation, capacity growth, ownership transfer through a return value,
-recoverable bounds handling, and deterministic cleanup on native and
-WebAssembly targets. The enforced boundary is specified in
-[docs/MEMORY.md](docs/MEMORY.md).
+Output:
 
-### Verify
-
-The portable evaluator runs a Fleon source file with `fleonc eval file.fl`.
-For WebAssembly, run `fleonc wasm file.fl > program.wasm` and
-`node tools/run-wasm.mjs program.wasm`. The module exports memory and
-`fleon_main()` and imports the runtime functions implemented by the host.
-Both native and WebAssembly backends execute runtime values and control flow.
-
-Project tools require Python 3.11+. After building, set
-`export FLEONC="$PWD/target/release/fleonc"`. Examples:
-
-```sh
-python3 tools/fleon.py fmt --check tests/language/project/main.fl
-python3 tools/fleon.py test tests/language --backend wasm --jobs 4
-python3 tools/fleon.py lock tests/language/project/Fleon.toml
-python3 tools/fleon.py build --locked tests/language/project/Fleon.toml
-python3 tools/fleon.py verify-build tests/language/project/main.fl
+```text
+Hello from Fleon
 ```
 
-The formatter normalizes line indentation and trailing whitespace and is
-checked for idempotence and behavior preservation. The test runner compares a
-Fleon program against its sibling `.out` file or checks a diagnostic substring
-from a sibling `.err` file. It supports `--filter`, bounded parallel `--jobs`,
-per-process `--timeout`, and the `eval`, `native`, and `wasm` backends. Hosted
-CI verifies native execution on its named macOS, Linux, and Windows runners.
-Packages use confined local source directories. Dependencies may use a legacy
-path string or `{ path = "directory", version = "=1.2.3" }`; only exact
-semantic versions are currently accepted. Commit the manifest, sources and
-lock file together. The lock recursively covers project and dependency sources
-and manifests, and dependency cycles are rejected.
-The reproducibility command compares two builds on the same machine and toolchain.
-
-Editor integration is documented in [docs/EDITOR.md](docs/EDITOR.md). The
-dependency-free language server provides compiler diagnostics for unsaved
-documents plus completion, hover, navigation, references, rename, symbols,
-workspace search, and formatting. A minimal VS Code client and Fleon syntax
-grammar are included under `editors/vscode`.
-
-The release process and its limits are documented in
-[docs/RELEASING.md](docs/RELEASING.md). `release/build.py` creates a
-deterministic source archive, source-inventory SBOM, provenance record, and
-checksum manifest from the committed tree.
+A runtime example with arguments and mutable locals (`examples/runtime-flow.fl`):
 
 ```sh
-cargo test
-file hello
-```
-
-### Verification
-
-Run `cargo fmt --check`, strict Clippy, `cargo test`, and a release build before
-publishing changes. Runtime conformance also runs against native and Wasm.
-
-## Current limitations
-
-Normal compilation reads stdin and program arguments after launch and supports
-typed calls, recursion, mutable locals, branches, and loops.
-
-```sh
-target/release/fleonc examples/runtime-clamp.fl -o clamp
-echo 13 | ./clamp
-target/release/fleonc examples/runtime-flow.fl -o flow
+./target/release/fleonc examples/runtime-flow.fl -o flow
 ./flow 9
 ```
 
-These examples print 13 and 24. Standard input and argument conversion
-errors exit with status 65. The `tryReadInt` and checked `try*` arithmetic APIs
-instead return an inspectable `IntResult`. Other checked integer arithmetic
-faults exit with status 66. `fleonc debug` creates an unoptimized native binary
-with source mappings and inspectable locals. General result types and
-propagation, heap collections, a memory model, and user-facing FFI remain
-unsupported.
-See [native targets](docs/PORTABILITY.md) and [roadmap](ROADMAP.md) for coverage.
+Output:
+
+```text
+24
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Source[.fl source + imports] --> Frontend[Parser / module loader]
+    Frontend --> Check[Semantic analysis]
+    Check --> IR[Typed IR]
+    IR --> Opt[Optimizer]
+    Opt --> Native[C backend -> host C compiler -> native executable]
+    Opt --> Wasm[Freestanding C -> wasm-ld -> .wasm]
+    IR --> Eval[Evaluator / tooling]
+    IR --> LSP[LSP / formatter / assist]
+```
+
+## Language snapshot
+
+Supported constructs (see [LANGUAGE.md](LANGUAGE.md) for the normative subset):
+
+- `fn main()` entry point and typed functions with positional arguments.
+- `Int`, `Bool`, `Text`, `Buffer`, `IntResult`, `Result<Int, Int>`, `Result<Buffer, Int>`.
+- `let` / `var`, assignment, blocks, `if`/`else`, `while`, `for ... in range(...)`, `break`, `continue`, `return`.
+- Checked 64-bit integer arithmetic and boolean logic with short-circuit evaluation.
+- `print`, `readInt`, `tryReadInt`, `argc`, `argInt`, checked arithmetic/result helpers.
+- Owned `Buffer` operations (`bufferNew`, `bufferPush`, `bufferLen`, `bufferGet`) with move/cleanup rules.
+- Relative file imports (`import "math/math.fl"`).
+
+Not supported: general generics, references/borrowing, general heap collections, user-facing FFI/unsafe, pattern matching, concurrency, and implicit conversions.
+
+## Build from source
+
+Requirements:
+
+- Rust toolchain (Rust 1.88+ recommended; project uses the 2024 edition).
+- A host C toolchain (`cc`/Clang/GCC depending on platform).
+- Python 3.11+ for project tools and test runners.
+- Node.js for WebAssembly execution tests.
+- For WebAssembly builds: a compatible `wasm-ld` / clang toolchain (`WASM_CC`, `WASM_LD` can override).
+
+```sh
+cargo build --release
+export FLEONC="$PWD/target/release/fleonc"
+```
+
+## Quick start
+
+```sh
+# native compile + run
+./target/release/fleonc examples/hello.fl -o /tmp/hello
+/tmp/hello
+
+# evaluate without native compilation
+./target/release/fleonc eval examples/hello.fl
+
+# WebAssembly (requires WASM toolchain + node)
+./target/release/fleonc wasm examples/hello.fl > /tmp/hello.wasm
+node tools/run-wasm.mjs /tmp/hello.wasm
+```
+
+## Development and verification
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --locked
+cargo build --release --locked
+
+python3 tests/test_runtime_backends.py
+python3 tests/test_memory_backends.py
+python3 tools/fleon.py test tests/language --backend eval
+python3 tools/fleon.py test tests/language --backend native
+python3 tools/fleon.py test tests/language --backend wasm
+```
+
+The full hosted CI gate is defined in [`.github/workflows/verify.yml`](.github/workflows/verify.yml).
+
+## Supported platforms
+
+| Platform | Native runtime | WebAssembly (Node host) | Notes |
+| --- | --- | --- | --- |
+| macOS ARM64 | Verified in hosted CI (selected cases) | Verified in hosted CI | Native fixture suite runs on `Darwin arm64` in CI. |
+| Linux x86-64 | Verified in hosted CI | Verified in hosted CI | ARM64 Linux is not hardware/emulator verified. |
+| Windows x86-64 | Runtime conformance in hosted CI | Runtime conformance in hosted CI | Windows ARM64 is unverified. |
+
+Target claims apply only to the exact commit and boundary documented by passing CI. See [docs/PORTABILITY.md](docs/PORTABILITY.md).
+
+## Documentation
+
+- [Language specification](LANGUAGE.md)
+- [Architecture](ARCHITECTURE.md)
+- [Diagnostics](DIAGNOSTICS.md)
+- [Portability and targets](docs/PORTABILITY.md)
+- [Memory model boundary](docs/MEMORY.md)
+- [Editor / LSP integration](docs/EDITOR.md)
+- [Release process](docs/RELEASING.md)
+- [Compatibility](COMPATIBILITY.md)
+- [Roadmap](ROADMAP.md)
+- [Engineering checkpoint](ENGINEERING.md)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+
+## Known limitations
+
+- Experimental 0.x language; syntax and diagnostics may change.
+- No general heap collections, borrowing/lifetimes, generics, or user-facing FFI.
+- Error recovery is limited to integer/buffer result APIs; no `?` propagation.
+- Native debug stepping assertions are limited; WebAssembly debugging is not a product feature.
+- Not suitable for processing untrusted source code or for production use.
+
+## Security
+
+See [SECURITY.md](SECURITY.md). Report suspected vulnerabilities privately to the repository maintainers.
 
 ## License
 
