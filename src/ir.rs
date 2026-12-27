@@ -40,7 +40,12 @@ impl Cursor<'_> {
         }
     }
     fn ty(&mut self) -> Result<Type> {
-        self.type_at_depth(0)
+        let at = self.tokens[self.i].at;
+        let t = self.type_at_depth(0)?;
+        self.types
+            .validate_layout(t)
+            .map_err(|e| error(at, &e.to_string()))?;
+        Ok(t)
     }
     fn type_at_depth(&mut self, depth: usize) -> Result<Type> {
         if depth >= 64 {
@@ -119,6 +124,10 @@ pub enum ExprKind {
     Text(String),
     Local(usize),
     MoveLocal(usize),
+    ResultOk(Box<Expr>),
+    ResultErr(Box<Expr>),
+    OptionSome(Box<Expr>),
+    OptionNone,
     Call(String, Vec<Expr>),
     Unary(Kind, Box<Expr>),
     Binary(Kind, Box<Expr>, Box<Expr>),
@@ -173,9 +182,357 @@ impl Body<'_> {
         }
     }
     fn expr(&mut self, min: u8) -> Result<Expr> {
-        self.nested(|this| this.expression(min))
+        self.expr_expected(min, None)
     }
-    fn expression(&mut self, min: u8) -> Result<Expr> {
+    fn expr_expected(&mut self, min: u8, expected: Option<Type>) -> Result<Expr> {
+        self.nested(|this| this.expression(min, expected))
+    }
+    fn move_local_if_owned(&mut self, arg: &mut Expr, ty: Type) -> Result<()> {
+        if !self.c.types.owns_resources(ty) {
+            return Ok(());
+        }
+        let ExprKind::Local(slot) = arg.kind else {
+            return Ok(());
+        };
+        if self.loops.last().is_some_and(|&first| slot < first) {
+            return Err(error(arg.at, "cannot move a loop-carried owned value"));
+        }
+        if !self.moved.insert(slot) {
+            return Err(error(arg.at, "use of moved owned value"));
+        }
+        arg.kind = ExprKind::MoveLocal(slot);
+        Ok(())
+    }
+    fn none_constructor(&mut self, at: usize, expected: Option<Type>) -> Result<(Type, ExprKind)> {
+        let Some(t) = expected else {
+            return Err(error(
+                at,
+                "cannot infer Option element type; add a type annotation",
+            ));
+        };
+        if !self.c.types.is_option(t) {
+            return Err(error(
+                at,
+                &format!(
+                    "expected Option type for None, found {}",
+                    self.c.types.label(t)
+                ),
+            ));
+        }
+        Ok((t, ExprKind::OptionNone))
+    }
+    fn constructor(
+        &mut self,
+        name: &str,
+        at: usize,
+        expected: Option<Type>,
+    ) -> Result<(Type, ExprKind)> {
+        match name {
+            "Ok" | "Err" => {
+                let Some(t) = expected else {
+                    return Err(error(
+                        at,
+                        &format!(
+                            "cannot infer Result {} type for {name}; add a type annotation",
+                            if name == "Ok" { "error" } else { "value" }
+                        ),
+                    ));
+                };
+                let TypeKind::Result(value, error) = self.c.types.kind(t) else {
+                    return Err(error(
+                        at,
+                        &format!(
+                            "{name} requires a Result context, found {}",
+                            self.c.types.label(t)
+                        ),
+                    ));
+                };
+                let (payload_ty, payload_role) = if name == "Ok" {
+                    (value, "payload")
+                } else {
+                    (error, "payload")
+                };
+                let mut arg = self.expr_expected(0, Some(payload_ty))?;
+                self.c.need(Kind::RParen)?;
+                self.check(&arg, payload_ty, payload_role)?;
+                self.move_local_if_owned(&mut arg, payload_ty)?;
+                let kind = if name == "Ok" {
+                    ExprKind::ResultOk(Box::new(arg))
+                } else {
+                    ExprKind::ResultErr(Box::new(arg))
+                };
+                Ok((t, kind))
+            }
+            "Some" => match expected {
+                Some(t) if self.c.types.is_option(t) => {
+                    let TypeKind::Option(value) = self.c.types.kind(t) else {
+                        unreachable!("option kind")
+                    };
+                    let mut arg = self.expr_expected(0, Some(value))?;
+                    self.c.need(Kind::RParen)?;
+                    self.check(&arg, value, "payload")?;
+                    self.move_local_if_owned(&mut arg, value)?;
+                    Ok((t, ExprKind::OptionSome(Box::new(arg))))
+                }
+                Some(t) => Err(error(
+                    at,
+                    &format!(
+                        "Some requires an Option context, found {}",
+                        self.c.types.label(t)
+                    ),
+                )),
+                None => {
+                    let mut arg = self.expr(0)?;
+                    self.c.need(Kind::RParen)?;
+                    let value = arg.ty;
+                    self.move_local_if_owned(&mut arg, value)?;
+                    let t = self.c.types.intern(TypeKind::Option(value));
+                    self.c
+                        .types
+                        .validate_layout(t)
+                        .map_err(|e| error(at, &e.to_string()))?;
+                    Ok((t, ExprKind::OptionSome(Box::new(arg))))
+                }
+            },
+            _ => unreachable!("constructor name"),
+        }
+    }
+    fn signature(&mut self, name: &str, at: usize) -> Result<(Vec<Type>, Type, bool)> {
+        let fixed = match name {
+            "argInt" => (vec![Type::INT], Type::INT, false),
+            "readInt" | "argc" => (vec![], Type::INT, false),
+            "tryReadInt" => (vec![], Type::INT_RESULT, false),
+            "okInt" | "errorInt" => (vec![Type::INT], Type::INT_RESULT, false),
+            "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
+                (vec![Type::INT, Type::INT], Type::INT_RESULT, false)
+            }
+            "bufferNew" | "bufferError" => (vec![Type::INT], Type::BUFFER_RESULT, false),
+            "bufferTryNew" => (
+                vec![Type::INT],
+                self.c.types.intern(TypeKind::Option(Type::BUFFER)),
+                false,
+            ),
+            _ => {
+                let f = self
+                    .funcs
+                    .get(name)
+                    .ok_or_else(|| error(at, &format!("unknown function `{name}`")))?;
+                (f.params.iter().map(|(_, t)| *t).collect(), f.ret, true)
+            }
+        };
+        Ok(fixed)
+    }
+    fn predicate_call(&mut self, name: &str, at: usize) -> Result<(Type, ExprKind)> {
+        if self.c.eat(&Kind::RParen) {
+            return Err(error(at, "wrong number of arguments"));
+        }
+        let first = self.expr(0)?;
+        let first_ty = first.ty;
+        let kind = self.c.types.kind(first_ty);
+        match name {
+            "isOk" | "isErr" => {
+                if !matches!(kind, TypeKind::Result(_, _)) {
+                    return Err(error(
+                        first.at,
+                        &format!(
+                            "{name} requires a Result value, found {}",
+                            self.c.types.label(first_ty)
+                        ),
+                    ));
+                }
+                self.c.need(Kind::RParen)?;
+                Ok((Type::BOOL, ExprKind::Call(name.to_owned(), vec![first])))
+            }
+            "isSome" | "isNone" => {
+                if !matches!(kind, TypeKind::Option(_)) {
+                    return Err(error(
+                        first.at,
+                        &format!(
+                            "{name} requires an Option value, found {}",
+                            self.c.types.label(first_ty)
+                        ),
+                    ));
+                }
+                self.c.need(Kind::RParen)?;
+                Ok((Type::BOOL, ExprKind::Call(name.to_owned(), vec![first])))
+            }
+            "errorCode" => {
+                let TypeKind::Result(_, error_ty) = kind else {
+                    return Err(error(
+                        first.at,
+                        &format!(
+                            "errorCode requires a Result value, found {}",
+                            self.c.types.label(first_ty)
+                        ),
+                    ));
+                };
+                if error_ty != Type::INT {
+                    return Err(error(
+                        first.at,
+                        "errorCode requires a Result whose error type is Int",
+                    ));
+                }
+                self.c.need(Kind::RParen)?;
+                Ok((Type::INT, ExprKind::Call(name.to_owned(), vec![first])))
+            }
+            "valueOr" | "errorOr" => {
+                let payload = match (name, kind) {
+                    ("valueOr", TypeKind::Result(value, _))
+                    | ("valueOr", TypeKind::Option(value)) => value,
+                    ("errorOr", TypeKind::Result(_, error)) => error,
+                    _ => {
+                        return Err(error(
+                            first.at,
+                            &format!(
+                                "{name} requires a {} value, found {}",
+                                if name == "valueOr" {
+                                    "Result or Option"
+                                } else {
+                                    "Result"
+                                },
+                                self.c.types.label(first_ty)
+                            ),
+                        ));
+                    }
+                };
+                if self.c.types.owns_resources(payload) {
+                    return Err(error(
+                        first.at,
+                        &format!(
+                            "{name} cannot copy owned payload {}",
+                            self.c.types.label(payload)
+                        ),
+                    ));
+                }
+                self.c.need(Kind::Comma)?;
+                if self.c.kind() == &Kind::RParen {
+                    return Err(self.c.err("expected argument after `,`"));
+                }
+                let fallback = self.expr_expected(0, Some(payload))?;
+                self.c.need(Kind::RParen)?;
+                self.check(&fallback, payload, "fallback")?;
+                Ok((
+                    payload,
+                    ExprKind::Call(name.to_owned(), vec![first, fallback]),
+                ))
+            }
+            _ => unreachable!("predicate builtin"),
+        }
+    }
+    fn buffer_call(&mut self, name: &str, at: usize) -> Result<(Type, ExprKind)> {
+        if self.c.eat(&Kind::RParen) {
+            return Err(error(at, "wrong number of arguments"));
+        }
+        let first = self.expr(0)?;
+        if !self.c.types.is_buffer_wrapper(first.ty) {
+            return Err(error(
+                first.at,
+                &format!(
+                    "{name} requires Result<Buffer, Int> or Option<Buffer>, found {}",
+                    self.c.types.label(first.ty)
+                ),
+            ));
+        }
+        let mut args = vec![first];
+        if matches!(name, "bufferPush" | "bufferGet") {
+            self.c.need(Kind::Comma)?;
+            if self.c.kind() == &Kind::RParen {
+                return Err(self.c.err("expected argument after `,`"));
+            }
+            let second = self.expr_expected(0, Some(Type::INT))?;
+            self.check(&second, Type::INT, "argument")?;
+            self.c.need(Kind::RParen)?;
+            args.push(second);
+        } else {
+            self.c.need(Kind::RParen)?;
+        }
+        if name == "bufferPush" {
+            let ExprKind::Local(slot) = args[0].kind else {
+                return Err(error(
+                    args[0].at,
+                    "bufferPush requires a mutable buffer binding",
+                ));
+            };
+            let mutable = self
+                .names
+                .values()
+                .any(|&(candidate, mutable)| candidate == slot && mutable);
+            if !mutable {
+                return Err(error(
+                    args[0].at,
+                    "bufferPush requires a mutable buffer binding",
+                ));
+            }
+        }
+        for arg in &args {
+            if self.c.types.owns_resources(arg.ty)
+                && let ExprKind::Local(slot) = arg.kind
+                && self.moved.contains(&slot)
+            {
+                return Err(error(arg.at, "owned value moved during borrowed access"));
+            }
+        }
+        let ret = match name {
+            "bufferPush" | "bufferGet" => Type::INT_RESULT,
+            "bufferLen" => Type::INT,
+            _ => unreachable!("buffer builtin"),
+        };
+        Ok((ret, ExprKind::Call(name.to_owned(), args)))
+    }
+    fn call(&mut self, name: &str, at: usize, expected: Option<Type>) -> Result<(Type, ExprKind)> {
+        match name {
+            "Ok" | "Err" | "Some" => return self.constructor(name, at, expected),
+            "None" => {
+                if !self.c.eat(&Kind::RParen) {
+                    return Err(self.c.err("None takes no arguments"));
+                }
+                return self.none_constructor(at, expected);
+            }
+            "isOk" | "isErr" | "isSome" | "isNone" | "valueOr" | "errorOr" | "errorCode" => {
+                return self.predicate_call(name, at);
+            }
+            "bufferPush" | "bufferLen" | "bufferGet" => return self.buffer_call(name, at),
+            _ => {}
+        }
+        let (params, ret, user_call) = self.signature(name, at)?;
+        let mut args = Vec::new();
+        if !self.c.eat(&Kind::RParen) {
+            loop {
+                let want = params
+                    .get(args.len())
+                    .copied()
+                    .ok_or_else(|| error(at, "wrong number of arguments"))?;
+                let mut arg = self.expr_expected(0, Some(want))?;
+                self.check(&arg, want, "argument")?;
+                if user_call {
+                    self.move_local_if_owned(&mut arg, want)?;
+                }
+                args.push(arg);
+                if self.c.eat(&Kind::RParen) {
+                    break;
+                }
+                self.c.need(Kind::Comma)?;
+                if self.c.kind() == &Kind::RParen {
+                    return Err(self.c.err("expected argument after `,`"));
+                }
+            }
+        }
+        if args.len() != params.len() {
+            return Err(error(at, "wrong number of arguments"));
+        }
+        if !user_call {
+            for arg in &args {
+                if self.c.types.owns_resources(arg.ty)
+                    && let ExprKind::Local(slot) = arg.kind
+                    && self.moved.contains(&slot)
+                {
+                    return Err(error(arg.at, "owned value moved during borrowed access"));
+                }
+            }
+        }
+        Ok((ret, ExprKind::Call(name.to_owned(), args)))
+    }
+    fn expression(&mut self, min: u8, expected: Option<Type>) -> Result<Expr> {
         let at = self.c.tokens[self.c.i].at;
         let token = self.c.kind().clone();
         if token == Kind::End {
@@ -191,120 +548,8 @@ impl Body<'_> {
                 }
                 (Type::TEXT, ExprKind::Text(s))
             }
-            Kind::Name(n) if self.c.eat(&Kind::LParen) => {
-                let polymorphic_result = matches!(n.as_str(), "isOk" | "errorCode");
-                let (params, ty, user_call) = match n.as_str() {
-                    "argInt" => (vec![Type::INT], Type::INT, false),
-                    "readInt" | "argc" => (vec![], Type::INT, false),
-                    "tryReadInt" => (vec![], Type::INT_RESULT, false),
-                    "okInt" | "errorInt" => (vec![Type::INT], Type::INT_RESULT, false),
-                    "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
-                        (vec![Type::INT, Type::INT], Type::INT_RESULT, false)
-                    }
-                    "isOk" => (vec![], Type::BOOL, false),
-                    "errorCode" => (vec![], Type::INT, false),
-                    "valueOr" => (vec![Type::INT_RESULT, Type::INT], Type::INT, false),
-                    "bufferNew" => (vec![Type::INT], Type::BUFFER_RESULT, false),
-                    "bufferError" => (vec![Type::INT], Type::BUFFER_RESULT, false),
-                    "bufferPush" => (
-                        vec![Type::BUFFER_RESULT, Type::INT],
-                        Type::INT_RESULT,
-                        false,
-                    ),
-                    "bufferLen" => (vec![Type::BUFFER_RESULT], Type::INT, false),
-                    "bufferGet" => (
-                        vec![Type::BUFFER_RESULT, Type::INT],
-                        Type::INT_RESULT,
-                        false,
-                    ),
-                    _ => {
-                        let f = self
-                            .funcs
-                            .get(&n)
-                            .ok_or_else(|| error(at, &format!("unknown function `{n}`")))?;
-                        (f.params.iter().map(|(_, t)| *t).collect(), f.ret, true)
-                    }
-                };
-                let mut args = Vec::new();
-                if !self.c.eat(&Kind::RParen) {
-                    loop {
-                        let want = if polymorphic_result {
-                            None
-                        } else {
-                            Some(
-                                params
-                                    .get(args.len())
-                                    .ok_or_else(|| error(at, "wrong number of arguments"))?,
-                            )
-                        };
-                        let mut arg = self.expr(0)?;
-                        if let Some(want) = want {
-                            self.check(&arg, *want, "argument")?;
-                            if user_call
-                                && self.c.types.owns_resources(*want)
-                                && let ExprKind::Local(slot) = arg.kind
-                            {
-                                if self.loops.last().is_some_and(|&first| slot < first) {
-                                    return Err(error(
-                                        arg.at,
-                                        "cannot move a loop-carried owned value",
-                                    ));
-                                }
-                                if !self.moved.insert(slot) {
-                                    return Err(error(arg.at, "use of moved owned value"));
-                                }
-                                arg.kind = ExprKind::MoveLocal(slot);
-                            }
-                        }
-                        args.push(arg);
-                        if self.c.eat(&Kind::RParen) {
-                            break;
-                        }
-                        self.c.need(Kind::Comma)?;
-                        if self.c.kind() == &Kind::RParen {
-                            return Err(self.c.err("expected argument after `,`"));
-                        }
-                    }
-                }
-                if polymorphic_result {
-                    if args.len() != 1
-                        || !matches!(args[0].ty, Type::INT_RESULT | Type::BUFFER_RESULT)
-                    {
-                        return Err(error(at, "expected one Result argument"));
-                    }
-                } else if args.len() != params.len() {
-                    return Err(error(at, "wrong number of arguments"));
-                }
-                if n == "bufferPush" {
-                    let ExprKind::Local(slot) = args[0].kind else {
-                        return Err(error(
-                            args[0].at,
-                            "bufferPush requires a mutable buffer binding",
-                        ));
-                    };
-                    let mutable = self
-                        .names
-                        .values()
-                        .any(|&(candidate, mutable)| candidate == slot && mutable);
-                    if !mutable {
-                        return Err(error(
-                            args[0].at,
-                            "bufferPush requires a mutable buffer binding",
-                        ));
-                    }
-                }
-                if !user_call {
-                    for arg in &args {
-                        if self.c.types.owns_resources(arg.ty)
-                            && let ExprKind::Local(slot) = arg.kind
-                            && self.moved.contains(&slot)
-                        {
-                            return Err(error(arg.at, "owned value moved during borrowed access"));
-                        }
-                    }
-                }
-                (ty, ExprKind::Call(n, args))
-            }
+            Kind::Name(n) if self.c.eat(&Kind::LParen) => self.call(&n, at, expected)?,
+            Kind::Name(n) if n == "None" => self.none_constructor(at, expected)?,
             Kind::Name(n) => {
                 let &(slot, _) = self
                     .names
@@ -326,7 +571,7 @@ impl Body<'_> {
                 (ty, ExprKind::Unary(token, Box::new(x)))
             }
             Kind::LParen => {
-                let x = self.expr(0)?;
+                let x = self.expr_expected(0, expected)?;
                 self.c.need(Kind::RParen)?;
                 (x.ty, x.kind)
             }
@@ -358,22 +603,20 @@ impl Body<'_> {
             }
             self.c.i += 1;
             let right = self.expr(p + 1)?;
-            let expected = match op {
+            let expected_ty = match op {
                 Kind::Or | Kind::And => Type::BOOL,
                 Kind::BangEqual | Kind::EqualEqual => left.ty,
                 _ => Type::INT,
             };
-            if matches!(
-                left.ty,
-                Type::INT_RESULT | Type::BUFFER_RESULT | Type::BUFFER
-            ) {
+            let scalar = |t: Type| matches!(t, Type::INT | Type::BOOL | Type::TEXT);
+            if !scalar(left.ty) || !scalar(right.ty) {
                 return Err(error(
                     at,
                     "owned or result values must be handled with their typed operations",
                 ));
             }
-            self.check(&left, expected, "operand")?;
-            self.check(&right, expected, "operand")?;
+            self.check(&left, expected_ty, "operand")?;
+            self.check(&right, expected_ty, "operand")?;
             left = Expr {
                 at,
                 ty: if p <= 3 { Type::BOOL } else { Type::INT },
@@ -443,17 +686,14 @@ impl Body<'_> {
                 let ty = self
                     .result
                     .ok_or_else(|| error(at, "return outside value function"))?;
-                let value = self.expr(0)?;
+                let value = self.expr_expected(0, Some(ty))?;
                 self.check(&value, ty, "return value")?;
                 return Ok((Stmt::Return(value), true));
             }
             Kind::Print => {
                 self.c.need(Kind::LParen)?;
                 let value = self.expr(0)?;
-                if matches!(
-                    value.ty,
-                    Type::INT_RESULT | Type::BUFFER_RESULT | Type::BUFFER
-                ) {
+                if !matches!(value.ty, Type::INT | Type::BOOL | Type::TEXT) {
                     return Err(error(
                         value.at,
                         "owned or result value must be handled before printing",
@@ -526,11 +766,10 @@ impl Body<'_> {
                     return Err(error(at, "immutable binding"));
                 }
                 self.c.need(Kind::Equal)?;
-                let x = self.expr(0)?;
-                self.check(&x, self.locals[slot], "assignment")?;
-                if self.c.types.owns_resources(self.locals[slot])
-                    && matches!(x.kind, ExprKind::Local(_))
-                {
+                let slot_ty = self.locals[slot];
+                let x = self.expr_expected(0, Some(slot_ty))?;
+                self.check(&x, slot_ty, "assignment")?;
+                if self.c.types.owns_resources(slot_ty) && matches!(x.kind, ExprKind::Local(_)) {
                     return Err(error(
                         at,
                         "owned values cannot be copied during reassignment",
@@ -545,8 +784,22 @@ impl Body<'_> {
     }
     fn binding(&mut self, mutable: bool) -> Result<Stmt> {
         let name = self.c.name()?;
+        let annotated = if self.c.eat(&Kind::Colon) {
+            let t = self.c.ty()?;
+            if !t.materializable() {
+                return Err(self
+                    .c
+                    .err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>"));
+            }
+            Some(t)
+        } else {
+            None
+        };
         self.c.need(Kind::Equal)?;
-        let e = self.expr(0)?;
+        let e = self.expr_expected(0, annotated)?;
+        if let Some(t) = annotated {
+            self.check(&e, t, "binding")?;
+        }
         if self.c.types.owns_resources(e.ty) && matches!(e.kind, ExprKind::Local(_)) {
             return Err(error(
                 e.at,
@@ -586,9 +839,18 @@ pub fn parse(source: &str) -> Result<Program> {
                 | "tryMul"
                 | "tryDiv"
                 | "isOk"
+                | "isErr"
+                | "isSome"
+                | "isNone"
                 | "valueOr"
+                | "errorOr"
                 | "errorCode"
+                | "Ok"
+                | "Err"
+                | "Some"
+                | "None"
                 | "bufferNew"
+                | "bufferTryNew"
                 | "bufferError"
                 | "bufferPush"
                 | "bufferLen"
@@ -611,7 +873,9 @@ pub fn parse(source: &str) -> Result<Program> {
                     Type::INT
                 };
                 if !t.materializable() {
-                    return Err(c.err(&format!("{} has no runtime layout yet", c.types.label(t))));
+                    return Err(
+                        c.err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>")
+                    );
                 }
                 params.push((n, t));
                 if params.len() > 8 {
@@ -632,7 +896,7 @@ pub fn parse(source: &str) -> Result<Program> {
         }
         let ret = if annotated { c.ty()? } else { Type::INT };
         if !ret.materializable() {
-            return Err(c.err(&format!("{} has no runtime layout yet", c.types.label(ret))));
+            return Err(c.err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>"));
         }
         let body = c.i;
         c.need(Kind::LBrace)?;
@@ -794,6 +1058,10 @@ fn fold(e: &mut Expr) {
         }
         ExprKind::Call(_, args) => {
             args.iter_mut().for_each(fold);
+            None
+        }
+        ExprKind::ResultOk(inner) | ExprKind::ResultErr(inner) | ExprKind::OptionSome(inner) => {
+            fold(inner);
             None
         }
         _ => None,

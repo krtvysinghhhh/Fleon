@@ -22,8 +22,8 @@ The project is intentionally narrow: it documents the subset it implements, veri
 | Native code generation | Implemented | Typed IR lowered to C, then compiled with the host C toolchain. |
 | WebAssembly output | Implemented | Freestanding C lowering + `wasm-ld`; runs under the documented Node host. |
 | Runtime subset | Implemented | Typed functions, recursion, locals, branches, loops, short-circuit logic, checked integer arithmetic, runtime input/args. |
-| Recoverable integer results | Partial | `IntResult` / `Result<Int, Int>` inspection and checked arithmetic/input APIs; no general result propagation. |
-| Owned heap buffer | Partial | `Buffer` / `Result<Buffer, Int>` with move checks, deterministic cleanup, and bounds/allocation failures; no general collections. |
+| Recoverable values | Partial | Structural `Result<T, E>` and `Option<T>` layouts, constructors and inspection, including nested wrappers; no propagation or pattern matching. |
+| Owned heap buffer | Partial | `Buffer` inside `Result`/`Option` wrappers with recursive move checks, deterministic cleanup, and bounds/allocation failures; no general collections. |
 | Tooling | Implemented | Formatter, fixture test runner, package lock/build helpers, reproducible source-release builder, minimal LSP/editor integration. |
 | Debugging | Partial | `fleonc debug` emits line tables, frames, locals, and a macOS dSYM; stepping coverage is limited. |
 
@@ -81,11 +81,11 @@ flowchart LR
 Supported constructs (see [LANGUAGE.md](LANGUAGE.md) for the normative subset):
 
 - `fn main()` entry point and typed functions with positional arguments.
-- `Int`, `Bool`, `Text`, `Buffer`, `IntResult`, `Result<Int, Int>`, `Result<Buffer, Int>`.
+- `Int`, `Bool`, `Text`, `Buffer`, `IntResult`, and structural `Result<T, E>` / `Option<T>` types.
 - `let` / `var`, assignment, blocks, `if`/`else`, `while`, `for ... in range(...)`, `break`, `continue`, `return`.
 - Checked 64-bit integer arithmetic and boolean logic with short-circuit evaluation.
-- `print`, `readInt`, `tryReadInt`, `argc`, `argInt`, checked arithmetic/result helpers.
-- Owned `Buffer` operations (`bufferNew`, `bufferPush`, `bufferLen`, `bufferGet`) with move/cleanup rules.
+- `print`, `readInt`, `tryReadInt`, `argc`, `argInt`, checked arithmetic/result helpers, `Ok`/`Err`/`Some`/`None`, and result/option inspection.
+- Owned `Buffer` operations (`bufferNew`, `bufferTryNew`, `bufferPush`, `bufferLen`, `bufferGet`) with recursive move/cleanup rules.
 - Relative file imports (`import "math/math.fl"`).
 
 Not supported: general generics, references/borrowing, general heap collections, user-facing FFI/unsafe, pattern matching, concurrency, and implicit conversions.

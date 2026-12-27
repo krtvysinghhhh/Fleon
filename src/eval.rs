@@ -12,15 +12,13 @@ enum Value<'a> {
     Int(i64),
     Bool(bool),
     Text(&'a str),
-    IntResult {
-        value: i64,
-        error: i64,
-    },
-    BufferResult {
-        data: Rc<RefCell<Vec<i64>>>,
-        error: i64,
-    },
+    Buffer(Rc<RefCell<Vec<i64>>>),
+    ResultOk(Box<Value<'a>>),
+    ResultErr(Box<Value<'a>>),
+    OptionSome(Box<Value<'a>>),
+    OptionNone,
 }
+
 impl Value<'_> {
     fn int(&self) -> i64 {
         match self {
@@ -34,11 +32,32 @@ impl Value<'_> {
             _ => unreachable!("typed boolean expression"),
         }
     }
-    fn result(&self) -> (i64, i64) {
-        match self {
-            Self::IntResult { value, error } => (*value, *error),
-            _ => unreachable!("typed IntResult expression"),
-        }
+}
+
+fn result_ok(value: i64) -> Value<'static> {
+    Value::ResultOk(Box::new(Value::Int(value)))
+}
+
+fn result_err(code: i64) -> Value<'static> {
+    Value::ResultErr(Box::new(Value::Int(code)))
+}
+
+fn active_buffer(value: &Value<'_>) -> Option<Rc<RefCell<Vec<i64>>>> {
+    match value {
+        Value::Buffer(b) => Some(Rc::clone(b)),
+        Value::ResultOk(inner) | Value::OptionSome(inner) => match &**inner {
+            Value::Buffer(b) => Some(Rc::clone(b)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn inactive_error(value: &Value<'_>) -> i64 {
+    match value {
+        Value::ResultErr(inner) => inner.int(),
+        Value::OptionNone => 1,
+        _ => unreachable!("inactive buffer wrapper"),
     }
 }
 
@@ -81,6 +100,16 @@ impl<'a> Eval<'a> {
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Local(i) => slots[*i].clone().expect("initialized binding"),
             ExprKind::MoveLocal(i) => slots[*i].take().expect("available owned binding"),
+            ExprKind::ResultOk(inner) => {
+                Value::ResultOk(Box::new(self.expr(inner, slots, depth + 1)?))
+            }
+            ExprKind::ResultErr(inner) => {
+                Value::ResultErr(Box::new(self.expr(inner, slots, depth + 1)?))
+            }
+            ExprKind::OptionSome(inner) => {
+                Value::OptionSome(Box::new(self.expr(inner, slots, depth + 1)?))
+            }
+            ExprKind::OptionNone => Value::OptionNone,
             ExprKind::Call(name, args) => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
@@ -90,117 +119,129 @@ impl<'a> Eval<'a> {
                     return Ok(Value::Int(0));
                 }
                 let integer = |n: usize| values[n].int();
-                let result = |value, error| Value::IntResult { value, error };
                 match name.as_str() {
                     "tryReadInt" => {
                         return Err(error(e.at, "runtime input requires an executable"));
                     }
-                    "okInt" => return Ok(result(integer(0), 0)),
-                    "errorInt" => return Ok(result(0, integer(0).max(1))),
+                    "okInt" => return Ok(result_ok(integer(0))),
+                    "errorInt" => return Ok(result_err(integer(0).max(1))),
                     "tryAdd" => {
                         return Ok(integer(0)
                             .checked_add(integer(1))
-                            .map_or(result(0, 3), |n| result(n, 0)));
+                            .map_or(result_err(3), result_ok));
                     }
                     "trySub" => {
                         return Ok(integer(0)
                             .checked_sub(integer(1))
-                            .map_or(result(0, 3), |n| result(n, 0)));
+                            .map_or(result_err(3), result_ok));
                     }
                     "tryMul" => {
                         return Ok(integer(0)
                             .checked_mul(integer(1))
-                            .map_or(result(0, 3), |n| result(n, 0)));
+                            .map_or(result_err(3), result_ok));
                     }
                     "tryDiv" => {
                         let divisor = integer(1);
                         return Ok(if divisor == 0 {
-                            result(0, 4)
+                            result_err(4)
                         } else {
                             integer(0)
                                 .checked_div(divisor)
-                                .map_or(result(0, 3), |n| result(n, 0))
+                                .map_or(result_err(3), result_ok)
                         });
                     }
                     "isOk" => {
-                        return Ok(Value::Bool(match &values[0] {
-                            Value::IntResult { error, .. } | Value::BufferResult { error, .. } => {
-                                *error == 0
-                            }
-                            _ => unreachable!("typed Result expression"),
-                        }));
+                        return Ok(Value::Bool(matches!(values[0], Value::ResultOk(_))));
+                    }
+                    "isErr" => {
+                        return Ok(Value::Bool(matches!(values[0], Value::ResultErr(_))));
+                    }
+                    "isSome" => {
+                        return Ok(Value::Bool(matches!(values[0], Value::OptionSome(_))));
+                    }
+                    "isNone" => {
+                        return Ok(Value::Bool(matches!(values[0], Value::OptionNone)));
                     }
                     "valueOr" => {
-                        let (value, code) = values[0].result();
-                        return Ok(Value::Int(if code == 0 { value } else { integer(1) }));
+                        let value = match &values[0] {
+                            Value::ResultOk(inner) | Value::OptionSome(inner) => (**inner).clone(),
+                            _ => values[1].clone(),
+                        };
+                        return Ok(value);
+                    }
+                    "errorOr" => {
+                        let value = match &values[0] {
+                            Value::ResultErr(inner) => (**inner).clone(),
+                            _ => values[1].clone(),
+                        };
+                        return Ok(value);
                     }
                     "errorCode" => {
                         return Ok(Value::Int(match &values[0] {
-                            Value::IntResult { error, .. } | Value::BufferResult { error, .. } => {
-                                *error
-                            }
+                            Value::ResultErr(inner) => inner.int(),
+                            Value::ResultOk(_) => 0,
                             _ => unreachable!("typed Result expression"),
                         }));
                     }
                     "bufferNew" => {
                         let capacity = integer(0);
                         let mut data = Vec::new();
-                        let error = if capacity < 0 || capacity > (isize::MAX / 8) as i64 {
+                        let code = if capacity < 0 || capacity > (isize::MAX / 8) as i64 {
                             5
                         } else if data.try_reserve_exact(capacity as usize).is_err() {
                             6
                         } else {
                             0
                         };
-                        return Ok(Value::BufferResult {
-                            data: Rc::new(RefCell::new(data)),
-                            error,
+                        return Ok(if code == 0 {
+                            Value::ResultOk(Box::new(Value::Buffer(Rc::new(RefCell::new(data)))))
+                        } else {
+                            result_err(code)
                         });
                     }
-                    "bufferError" => {
-                        return Ok(Value::BufferResult {
-                            data: Rc::new(RefCell::new(Vec::new())),
-                            error: integer(0).max(1),
+                    "bufferTryNew" => {
+                        let capacity = integer(0);
+                        let mut data = Vec::new();
+                        let failed = capacity < 0
+                            || capacity > (isize::MAX / 8) as i64
+                            || data.try_reserve_exact(capacity.max(0) as usize).is_err();
+                        return Ok(if failed {
+                            Value::OptionNone
+                        } else {
+                            Value::OptionSome(Box::new(Value::Buffer(Rc::new(RefCell::new(data)))))
                         });
                     }
+                    "bufferError" => return Ok(result_err(integer(0).max(1))),
                     "bufferPush" => {
-                        let Value::BufferResult { data, error } = &values[0] else {
-                            unreachable!()
-                        };
-                        if *error != 0 {
-                            return Ok(result(0, *error));
+                        let value = integer(1);
+                        if let Some(buffer) = active_buffer(&values[0]) {
+                            let mut data = buffer.borrow_mut();
+                            if data.try_reserve(1).is_err() {
+                                return Ok(result_err(6));
+                            }
+                            data.push(value);
+                            return Ok(result_ok(value));
                         }
-                        let mut data = data.borrow_mut();
-                        if data.try_reserve(1).is_err() {
-                            return Ok(result(0, 6));
-                        }
-                        data.push(integer(1));
-                        return Ok(result(integer(1), 0));
+                        return Ok(result_err(inactive_error(&values[0])));
                     }
                     "bufferLen" => {
-                        let Value::BufferResult { data, error } = &values[0] else {
-                            unreachable!()
-                        };
-                        return Ok(Value::Int(if *error == 0 {
-                            data.borrow().len() as i64
-                        } else {
-                            0
-                        }));
+                        return Ok(Value::Int(
+                            active_buffer(&values[0])
+                                .map_or(0, |buffer| buffer.borrow().len() as i64),
+                        ));
                     }
                     "bufferGet" => {
-                        let Value::BufferResult { data, error } = &values[0] else {
-                            unreachable!()
-                        };
                         let index = integer(1);
-                        if *error != 0 {
-                            return Ok(result(0, *error));
-                        }
-                        return Ok(data
-                            .borrow()
-                            .get(index.max(0) as usize)
-                            .copied()
-                            .filter(|_| index >= 0)
-                            .map_or(result(0, 7), |value| result(value, 0)));
+                        let Some(buffer) = active_buffer(&values[0]) else {
+                            return Ok(result_err(inactive_error(&values[0])));
+                        };
+                        let data = buffer.borrow();
+                        let value = if index < 0 {
+                            None
+                        } else {
+                            data.get(index as usize).copied()
+                        };
+                        return Ok(value.map_or(result_err(7), result_ok));
                     }
                     _ => {}
                 }
@@ -282,9 +323,7 @@ impl<'a> Eval<'a> {
                         Value::Int(n) => Output::Number(n),
                         Value::Bool(b) => Output::Bool(b),
                         Value::Text(s) => Output::Text(s.to_owned()),
-                        Value::IntResult { .. } | Value::BufferResult { .. } => {
-                            unreachable!("Result cannot be printed")
-                        }
+                        _ => unreachable!("non-scalar value cannot be printed"),
                     });
                 }
                 Stmt::Return(e) => return Ok(Flow::Return(self.expr(e, slots, depth + 1)?)),
@@ -445,5 +484,39 @@ mod tests {
                 "{expr}"
             );
         }
+    }
+
+    #[test]
+    fn evaluates_general_structural_results_and_options() {
+        let result = run(r#"
+            fn nested() -> Result<Option<Int>, Int> { return Ok(Some(7)) }
+            fn missing() -> Option<Result<Int, Int>> { return None }
+            fn flag() -> Result<Bool, Int> { return Ok(true) }
+            fn word() -> Result<Text, Int> { return Ok("ok") }
+            fn main() {
+                let maybe: Option<Int> = valueOr(nested(), None)
+                print(valueOr(maybe, -1))
+                print(isNone(missing()))
+                print(valueOr(flag(), false))
+                print(valueOr(word(), "no"))
+                let number: Option<Int> = Some(3)
+                print(valueOr(number, 0))
+                let inner: Result<Option<Int>, Int> = Ok(Some(5))
+                let unwrapped: Option<Int> = valueOr(inner, None)
+                print(valueOr(unwrapped, 9))
+            }
+        "#)
+        .unwrap();
+        assert_eq!(
+            result,
+            [
+                Output::Number(7),
+                Output::Bool(true),
+                Output::Bool(true),
+                Output::Text("ok".into()),
+                Output::Number(3),
+                Output::Number(5)
+            ]
+        );
     }
 }

@@ -1,5 +1,7 @@
-//! Canonical, program-local identities for structural types.
+//! Canonical, program-local identities, classifications and target layouts for
+//! structural types.
 use std::collections::HashMap;
+use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Type(usize);
@@ -14,6 +16,64 @@ pub(crate) enum TypeKind {
     Option(Type),
 }
 
+/// Compiler limit on structural type nesting. The parser reports a diagnostic
+/// before this is exceeded; the layout engine enforces it independently.
+pub(crate) const MAX_TYPE_DEPTH: usize = 64;
+/// Upper bound on the byte size of any single runtime type layout.
+pub(crate) const MAX_TYPE_SIZE: usize = 1 << 30;
+pub(crate) const MIN_POINTER_WIDTH: usize = 4;
+pub(crate) const MAX_POINTER_WIDTH: usize = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Layout {
+    /// Total size of the value in bytes, including padding.
+    pub size: usize,
+    /// Required alignment in bytes.
+    pub align: usize,
+    /// Discriminant size in bytes; zero for scalar types.
+    pub tag_size: usize,
+    /// Byte offset of the payload union inside a sum type; zero for scalars.
+    pub payload_offset: usize,
+    /// Rounded size of the payload union; zero for scalars.
+    pub payload_size: usize,
+    /// Alignment of the payload union; zero for scalars.
+    pub payload_align: usize,
+}
+
+impl Layout {
+    const fn scalar(size: usize, align: usize) -> Self {
+        Self {
+            size,
+            align,
+            tag_size: 0,
+            payload_offset: 0,
+            payload_size: 0,
+            payload_align: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum LayoutError {
+    DepthLimit,
+    SizeOverflow,
+    TooLarge,
+    UnsupportedPointerWidth(usize),
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DepthLimit => write!(f, "type nesting exceeds layout limit"),
+            Self::SizeOverflow => write!(f, "type layout size overflows"),
+            Self::TooLarge => write!(f, "type layout exceeds the compiler size limit"),
+            Self::UnsupportedPointerWidth(w) => {
+                write!(f, "unsupported target pointer width {w} bytes")
+            }
+        }
+    }
+}
+
 impl Type {
     pub const INT: Self = Self(0);
     pub const BOOL: Self = Self(1);
@@ -22,11 +82,15 @@ impl Type {
     pub const INT_RESULT: Self = Self(4);
     pub const BUFFER_RESULT: Self = Self(5);
 
+    pub fn index(self) -> usize {
+        self.0
+    }
+
+    /// Whether this type can appear as a declared parameter, return type or
+    /// binding type. `Buffer` is only usable as the payload of a `Result` or
+    /// `Option`, where ownership is tracked by its enclosing structural type.
     pub fn materializable(self) -> bool {
-        matches!(
-            self,
-            Self::INT | Self::BOOL | Self::TEXT | Self::INT_RESULT | Self::BUFFER_RESULT
-        )
+        self != Self::BUFFER
     }
 }
 
@@ -67,6 +131,18 @@ impl Types {
         id
     }
 
+    pub fn len(&self) -> usize {
+        self.kinds.len()
+    }
+
+    pub fn type_at(&self, index: usize) -> Type {
+        Type(index)
+    }
+
+    pub fn kind(&self, t: Type) -> TypeKind {
+        self.kinds[t.0]
+    }
+
     pub fn label(&self, t: Type) -> String {
         match self.kinds[t.0] {
             TypeKind::Int => "Int".into(),
@@ -80,6 +156,8 @@ impl Types {
         }
     }
 
+    /// Whether values of this type own heap resources and therefore require
+    /// move semantics and recursive destruction.
     pub fn owns_resources(&self, t: Type) -> bool {
         match self.kinds[t.0] {
             TypeKind::Buffer => true,
@@ -89,6 +167,134 @@ impl Types {
             TypeKind::Option(value) => self.owns_resources(value),
             _ => false,
         }
+    }
+
+    /// Copyable values may be duplicated freely and never require destruction.
+    pub fn copyable(&self, t: Type) -> bool {
+        !self.owns_resources(t)
+    }
+
+    pub fn is_option(&self, t: Type) -> bool {
+        matches!(self.kinds[t.0], TypeKind::Option(_))
+    }
+
+    /// Whether a type is an `Option<Buffer>` or `Result<Buffer, Int>` wrapper
+    /// accepted by the buffer builtins.
+    pub fn is_buffer_wrapper(&self, t: Type) -> bool {
+        match self.kinds[t.0] {
+            TypeKind::Result(value, error) => value == Type::BUFFER && error == Type::INT,
+            TypeKind::Option(value) => value == Type::BUFFER,
+            _ => false,
+        }
+    }
+
+    /// Compute the target layout of `t` for a pointer width of `pointer_width`
+    /// bytes. Sizes use checked arithmetic and reject layouts above the
+    /// compiler limit.
+    pub fn layout(&self, t: Type, pointer_width: usize) -> Result<Layout, LayoutError> {
+        self.layout_with_limit(t, pointer_width, MAX_TYPE_SIZE)
+    }
+
+    fn layout_with_limit(
+        &self,
+        t: Type,
+        pointer_width: usize,
+        max_size: usize,
+    ) -> Result<Layout, LayoutError> {
+        if !(MIN_POINTER_WIDTH..=MAX_POINTER_WIDTH).contains(&pointer_width)
+            || !pointer_width.is_power_of_two()
+        {
+            return Err(LayoutError::UnsupportedPointerWidth(pointer_width));
+        }
+        self.layout_at(t, pointer_width, max_size, 0)
+    }
+
+    fn layout_at(
+        &self,
+        t: Type,
+        pointer_width: usize,
+        max_size: usize,
+        depth: usize,
+    ) -> Result<Layout, LayoutError> {
+        if depth >= MAX_TYPE_DEPTH {
+            return Err(LayoutError::DepthLimit);
+        }
+        let scalar = |size: usize, align: usize| {
+            if size > max_size {
+                Err(LayoutError::TooLarge)
+            } else {
+                Ok(Layout::scalar(size, align))
+            }
+        };
+        match self.kinds[t.0] {
+            TypeKind::Int => scalar(8, 8),
+            TypeKind::Bool => scalar(4, 4),
+            TypeKind::Text => scalar(
+                pointer_width
+                    .checked_mul(2)
+                    .ok_or(LayoutError::SizeOverflow)?,
+                pointer_width,
+            ),
+            TypeKind::Buffer => scalar(
+                pointer_width
+                    .checked_mul(3)
+                    .ok_or(LayoutError::SizeOverflow)?,
+                pointer_width,
+            ),
+            TypeKind::Result(value, error) => {
+                let value = self.layout_at(value, pointer_width, max_size, depth + 1)?;
+                let error = self.layout_at(error, pointer_width, max_size, depth + 1)?;
+                self.sum_layout(&[value, error], max_size)
+            }
+            TypeKind::Option(value) => {
+                let value = self.layout_at(value, pointer_width, max_size, depth + 1)?;
+                self.sum_layout(&[value], max_size)
+            }
+        }
+    }
+
+    fn sum_layout(&self, variants: &[Layout], max_size: usize) -> Result<Layout, LayoutError> {
+        let payload_align = variants.iter().map(|l| l.align).max().unwrap_or(1);
+        let payload_max = variants.iter().map(|l| l.size).max().unwrap_or(0);
+        let payload_size = round_up(payload_max, payload_align)?;
+        let payload_offset = round_up(1, payload_align)?;
+        let size = round_up(
+            payload_offset
+                .checked_add(payload_size)
+                .ok_or(LayoutError::SizeOverflow)?,
+            payload_align,
+        )?;
+        if size > max_size {
+            return Err(LayoutError::TooLarge);
+        }
+        Ok(Layout {
+            size,
+            align: payload_align,
+            tag_size: 1,
+            payload_offset,
+            payload_size,
+            payload_align,
+        })
+    }
+
+    /// Validate a declaring occurrence of a structural type for both the
+    /// native (64-bit pointer) and WebAssembly (32-bit pointer) layouts.
+    pub fn validate_layout(&self, t: Type) -> Result<(), LayoutError> {
+        self.layout(t, 8)?;
+        self.layout(t, 4)?;
+        Ok(())
+    }
+}
+
+fn round_up(value: usize, align: usize) -> Result<usize, LayoutError> {
+    let align = align.max(1);
+    let remainder = value % align;
+    if remainder == 0 {
+        Ok(value)
+    } else {
+        value
+            .checked_add(align - remainder)
+            .ok_or(LayoutError::SizeOverflow)
     }
 }
 
@@ -116,5 +322,71 @@ mod tests {
         );
         assert!(types.owns_resources(nested));
         assert!(!types.owns_resources(Type::INT_RESULT));
+        assert!(types.copyable(Type::INT_RESULT));
+        assert!(types.is_buffer_wrapper(Type::BUFFER_RESULT));
+    }
+
+    #[test]
+    fn computes_target_layouts_for_native_and_wasm32() {
+        let mut types = Types::default();
+        let option_int = types.intern(TypeKind::Option(Type::INT));
+        let result_text_int = types.intern(TypeKind::Result(Type::TEXT, Type::INT));
+        let option_buffer = types.intern(TypeKind::Option(Type::BUFFER));
+        let result_buffer_text = types.intern(TypeKind::Result(Type::BUFFER, Type::TEXT));
+
+        assert_eq!(types.layout(Type::INT, 8).unwrap(), Layout::scalar(8, 8));
+        assert_eq!(types.layout(Type::TEXT, 8).unwrap(), Layout::scalar(16, 8));
+        assert_eq!(
+            types.layout(Type::BUFFER, 4).unwrap(),
+            Layout::scalar(12, 4)
+        );
+
+        let native = types.layout(Type::INT_RESULT, 8).unwrap();
+        assert_eq!((native.size, native.align), (16, 8));
+        assert_eq!((native.tag_size, native.payload_offset), (1, 8));
+        assert_eq!((native.payload_size, native.payload_align), (8, 8));
+
+        let wasm = types.layout(Type::INT_RESULT, 4).unwrap();
+        assert_eq!((wasm.size, wasm.align), (16, 8));
+
+        let option_int = types.layout(option_int, 8).unwrap();
+        assert_eq!((option_int.size, option_int.align), (16, 8));
+
+        let result_text = types.layout(result_text_int, 8).unwrap();
+        assert_eq!((result_text.size, result_text.align), (24, 8));
+        let result_text_wasm = types.layout(result_text_int, 4).unwrap();
+        assert_eq!((result_text_wasm.size, result_text_wasm.align), (16, 8));
+
+        let option_buffer_native = types.layout(option_buffer, 8).unwrap();
+        assert_eq!(
+            (option_buffer_native.size, option_buffer_native.align),
+            (32, 8)
+        );
+        let option_buffer_wasm = types.layout(option_buffer, 4).unwrap();
+        assert_eq!((option_buffer_wasm.size, option_buffer_wasm.align), (16, 4));
+
+        let nested = types.layout(result_buffer_text, 8).unwrap();
+        assert_eq!((nested.size, nested.align), (32, 8));
+        let nested_wasm = types.layout(result_buffer_text, 4).unwrap();
+        assert_eq!((nested_wasm.size, nested_wasm.align), (16, 4));
+    }
+
+    #[test]
+    fn rejects_invalid_layouts_deterministically() {
+        let mut types = Types::default();
+        assert_eq!(
+            types.layout(Type::INT_RESULT, 3),
+            Err(LayoutError::UnsupportedPointerWidth(3))
+        );
+        assert_eq!(
+            types.layout_with_limit(Type::INT_RESULT, 8, 8),
+            Err(LayoutError::TooLarge)
+        );
+        let mut deep = Type::INT;
+        for _ in 0..MAX_TYPE_DEPTH {
+            deep = types.intern(TypeKind::Option(deep));
+        }
+        assert_eq!(types.layout(deep, 8), Err(LayoutError::DepthLimit));
+        assert!(types.validate_layout(Type::BUFFER_RESULT).is_ok());
     }
 }

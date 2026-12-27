@@ -1,0 +1,123 @@
+fn int_result(ok: Bool) -> Result<Int, Int> {
+    if ok { return Ok(11) }
+    return Err(2)
+}
+fn bool_result(ok: Bool) -> Result<Bool, Int> {
+    if ok { return Ok(true) }
+    return Err(3)
+}
+fn text_result(ok: Bool) -> Result<Text, Int> {
+    if ok { return Ok("yes") }
+    return Err(4)
+}
+fn buffer_result(ok: Bool) -> Result<Buffer, Int> {
+    if !ok { return bufferError(5) }
+    var values = bufferNew(2)
+    let pushed = bufferPush(values, 9)
+    return values
+}
+fn option_int(ok: Bool) -> Option<Int> {
+    if ok { return Some(6) }
+    return None
+}
+fn option_bool(ok: Bool) -> Option<Bool> {
+    if ok { return Some(false) }
+    return None
+}
+fn option_text(ok: Bool) -> Option<Text> {
+    if ok { return Some("word") }
+    return None
+}
+fn option_buffer(ok: Bool) -> Option<Buffer> {
+    if !ok { return None }
+    var values = bufferTryNew(2)
+    let pushed = bufferPush(values, 8)
+    return values
+}
+fn option_result_int(ok: Bool) -> Option<Result<Int, Int>> {
+    if ok { return Some(Ok(12)) }
+    return Some(Err(5))
+}
+fn result_option_int(ok: Bool) -> Result<Option<Int>, Int> {
+    if ok { return Ok(Some(13)) }
+    return Ok(None)
+}
+fn option_option_int(mode: Int) -> Option<Option<Int>> {
+    if mode == 0 { return None }
+    if mode == 1 { return Some(None) }
+    return Some(Some(14))
+}
+fn result_result_int(ok: Bool) -> Result<Result<Int, Int>, Int> {
+    if ok { return Ok(Ok(15)) }
+    return Ok(Err(7))
+}
+fn text_error(ok: Bool) -> Result<Int, Text> {
+    if ok { return Ok(21) }
+    return Err("bad")
+}
+fn result_option_buffer(mode: Int) -> Result<Option<Buffer>, Text> {
+    if mode == 0 { return Err("failed") }
+    if mode == 1 { return Ok(None) }
+    var values = bufferTryNew(2)
+    let pushed = bufferPush(values, 4)
+    return Ok(values)
+}
+fn main() {
+    print(valueOr(int_result(true), 0))
+    print(errorCode(int_result(false)))
+    print(valueOr(bool_result(true), false))
+    print(errorCode(bool_result(false)))
+    print(valueOr(text_result(true), "no"))
+    print(errorOr(text_result(false), 0))
+    let values = buffer_result(true)
+    print(bufferLen(values))
+    print(valueOr(bufferGet(values, 0), -1))
+    let failed = buffer_result(false)
+    print(errorCode(failed))
+    print(valueOr(option_int(true), -1))
+    print(isNone(option_int(false)))
+    print(valueOr(option_bool(true), true))
+    print(isNone(option_bool(false)))
+    print(valueOr(option_text(true), "none"))
+    print(isNone(option_text(false)))
+    let owned = option_buffer(true)
+    print(bufferLen(owned))
+    print(valueOr(bufferGet(owned, 0), -1))
+    print(isNone(option_buffer(false)))
+    print(isNone(bufferTryNew(-1)))
+    let ori = option_result_int(true)
+    print(isSome(ori))
+    let ri = valueOr(ori, Err(0))
+    print(valueOr(ri, -1))
+    let ri2 = valueOr(option_result_int(false), Ok(0))
+    print(errorCode(ri2))
+    let roi = result_option_int(true)
+    print(isOk(roi))
+    let oi = valueOr(roi, None)
+    print(valueOr(oi, -1))
+    let oi2 = valueOr(result_option_int(false), None)
+    print(isNone(oi2))
+    let oo = option_option_int(2)
+    let o1: Option<Int> = valueOr(oo, None)
+    print(valueOr(o1, -1))
+    let oo1 = option_option_int(1)
+    let o2: Option<Int> = valueOr(oo1, Some(0))
+    print(valueOr(o2, -1))
+    print(isNone(option_option_int(0)))
+    let rr = result_result_int(true)
+    let inner: Result<Int, Int> = valueOr(rr, Err(0))
+    print(valueOr(inner, -1))
+    let rr2 = result_result_int(false)
+    let inner2: Result<Int, Int> = valueOr(rr2, Ok(0))
+    print(errorCode(inner2))
+    let rob = result_option_buffer(2)
+    print(isOk(rob))
+    print(isOk(result_option_buffer(1)))
+    print(errorOr(result_option_buffer(0), "none"))
+    let inferred = Some(4)
+    print(valueOr(inferred, 0))
+    print(valueOr(text_error(true), 0))
+    let text_bad = text_error(false)
+    print(isErr(text_bad))
+    print(errorOr(text_bad, "none"))
+}

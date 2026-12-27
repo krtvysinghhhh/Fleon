@@ -1,0 +1,73 @@
+fn make_result(ok: Bool) -> Option<Result<Buffer, Int>> {
+    if ok { return Some(bufferNew(2)) }
+    return Some(bufferError(4))
+}
+fn take_result(value: Option<Result<Buffer, Int>>) -> Int {
+    if isSome(value) { return 1 }
+    return 0
+}
+fn make_option(ok: Bool) -> Option<Buffer> {
+    if !ok { return None }
+    var values = bufferTryNew(2)
+    let pushed = bufferPush(values, 7)
+    return values
+}
+fn take_option(value: Option<Buffer>) -> Int {
+    return bufferLen(value)
+}
+fn nested(ok: Bool) -> Result<Option<Buffer>, Text> {
+    if !ok { return Err("failed") }
+    var values = bufferTryNew(2)
+    let pushed = bufferPush(values, 3)
+    return Ok(values)
+}
+fn take_nested(value: Result<Option<Buffer>, Text>) -> Int {
+    if isOk(value) { return 1 }
+    return 0
+}
+fn early(flag: Bool) -> Int {
+    let values = make_option(true)
+    if flag { return 1 }
+    return take_option(values)
+}
+fn main() {
+    var total = 0
+    for i in range(0, 30) {
+        let a = make_result(i < 20)
+        total = total + take_result(a)
+        let b = make_option(i < 10)
+        total = total + take_option(b)
+        let c = nested(i < 5)
+        total = total + take_nested(c)
+    }
+    print(total)
+    var guarded = 0
+    for i in range(0, 20) {
+        let c = nested(true)
+        if i == 3 { continue }
+        if i == 7 { break }
+        guarded = guarded + take_nested(c)
+    }
+    print(guarded)
+    print(early(true))
+    print(early(false))
+    let chosen = make_option(true)
+    if total > 0 {
+        print(take_option(chosen))
+    } else {
+        print(take_option(chosen))
+    }
+    var reassigned = bufferTryNew(1)
+    print(take_option(reassigned))
+    reassigned = make_option(true)
+    print(take_option(reassigned))
+    print(isSome(Some(bufferTryNew(1))))
+    print(isSome(Some(Some(bufferTryNew(1)))))
+    print(bufferLen(make_option(true)))
+    print(bufferLen(bufferTryNew(2)))
+    print(valueOr(bufferGet(bufferTryNew(2), 0), -9))
+    print(isOk(nested(true)))
+    print(isSome(Some(nested(true))))
+    let moved = make_option(true)
+    print(isSome(Some(moved)))
+}

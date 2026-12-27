@@ -12,7 +12,7 @@ Fleon is a small compiler with one typed frontend and multiple execution/lowerin
 2. **Semantic analysis and typed IR** (`src/ir.rs`, `src/types.rs`)
    - Type-checks all declarations (including unused functions).
    - Builds a typed intermediate representation used by evaluation and backends.
-   - Enforces ownership/move rules for owned buffer values at the current language boundary.
+   - Interning and target layouts for structural `Result`/`Option` types, including recursive ownership and move checks for owned values.
 
 3. **Optimization** (`src/ir.rs` / optimizer passes)
    - Applies small IR-level optimizations (for example literal pooling) before lowering.
@@ -35,7 +35,7 @@ src/
   driver.rs      compile/debug orchestration
   modules.rs     file loading and imports
   ir.rs          typed IR, checks, optimization
-  types.rs       type identities/layout checks
+  types.rs       structural type table, layouts and ownership classification
   eval.rs        interpreter
   c_backend.rs   C/Wasm lowering
   io.c           native runtime support

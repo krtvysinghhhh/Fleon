@@ -1,14 +1,23 @@
 # Compiler checkpoint
 
-Branch ownership joins now retain moves from paths that can reach the next
-statement. The branch-move and possible-move fixtures exercise the accepted
-and rejected cases across the evaluator, native executables and WebAssembly.
+General structural `Result<T, E>` and `Option<T>` values are now implemented over
+`Int`, `Bool`, `Text`, and `Buffer`, including nested wrappers. The program type
+table computes checked native (64-bit pointer) and WebAssembly (32-bit pointer)
+layouts and generated C asserts each type's size and alignment. Constructors
+(`Ok`, `Err`, `Some`, `None`), inspection helpers (`isOk`, `isErr`, `isSome`,
+`isNone`, `errorCode`, `valueOr`, `errorOr`), and buffer operations over both
+owned wrapper shapes work across the evaluator, native executable and
+WebAssembly. Ownership is inherited recursively; cleanups destroy active
+payloads through nested tags and clear moved values.
 
-Loop-local moves, break/continue cleanup, fresh-result reassignment, temporary
-destruction and argument-order diagnostics are implemented. Large Wasm indexes
-no longer truncate. General loop-carried moves, structural type identities,
-general results/options, references and nested heap values remain required for
-P0 acceptance. A per-program structural type table now interns Result and
-Option shapes, with recursive ownership classification and diagnostics.
-Next: implement generic result and option layouts and operations in the
-evaluator and C backend, then add propagation and pattern matching.
+Branch ownership joins, loop-local moves, break/continue cleanup, fresh-result
+reassignment, temporary destruction, argument-order diagnostics and large Wasm
+indexes remain in place. The local gate passes: strict fmt/clippy, all Rust
+unit/integration tests, 23 language cases per backend, generated checks,
+deterministic source mutations, tooling suites, allocation-failure injection
+and sanitizer memory checks. Hosted verification is pending.
+
+Remaining: result/option propagation and pattern matching, borrowed parameters
+and references, general loop-carried moves, user-defined structs/enums,
+general collections, recursive type definitions, and concurrency. The GitHub
+CLI credential remains invalid, so hosted Actions inspection was unavailable.

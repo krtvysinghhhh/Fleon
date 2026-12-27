@@ -1,8 +1,10 @@
 //! Lower the typed program to a C translation unit. Every effectful
 //! expression becomes a separate statement, including function arguments.
+//! Sum types use a general tagged representation generated from the type
+//! table with layout assertions and recursive destruction helpers.
 use crate::ir::{Expr, ExprKind, Function, Program, Stmt};
 use crate::modules::SourceMap;
-use crate::types::Types;
+use crate::types::{TypeKind, Types};
 use crate::{Kind, Type};
 use std::fmt::Write;
 
@@ -38,8 +40,7 @@ extern void *fleon_alloc(Size);
 extern void fleon_free(void *, Size);
 extern void fleon_assert_no_leaks(void);
 typedef struct { const unsigned char *data; Size size; } Text;
-typedef struct { I value; I error; } IntResult;
-typedef struct { I *data; Size length; Size capacity; I error; } BufferResult;
+typedef struct { I *data; Size length; Size capacity; } Buffer;
 static unsigned call_depth;
 static void enter(void) { if (call_depth >= 256) fleon_depth_fault(); ++call_depth; }
 static int same_text(Text a, Text b) {
@@ -61,77 +62,51 @@ static I mul(I a, I b) {
 #endif
 }
 static I quot(I a, I b) { if (!b || (a == F_MIN && b == -1)) fleon_fault(); return a/b; }
-static IntResult int_result(I value, I error) { IntResult r = {value,error}; return r; }
-static IntResult ok_int(I value) { return int_result(value,0); }
-static IntResult error_int(I code) { return int_result(0,code > 0 ? code : 1); }
-static IntResult try_read_int(void) { IntResult r; fleon_try_read_int(&r.value,&r.error); return r; }
-static IntResult try_add(I a, I b) { I c; return __builtin_add_overflow(a,b,&c) ? int_result(0,3) : ok_int(c); }
-static IntResult try_sub(I a, I b) { I c; return __builtin_sub_overflow(a,b,&c) ? int_result(0,3) : ok_int(c); }
-static IntResult try_mul(I a, I b) {
-#ifdef FLEON_WASM
-    if (a > 0 ? (b > F_MAX/a || b < F_MIN/a) :
-        a < 0 && (b < 0 ? a < F_MAX/b : b > 0 && a < F_MIN/b)) return int_result(0,3);
-    return ok_int(a*b);
-#else
-    I c; return __builtin_mul_overflow(a,b,&c) ? int_result(0,3) : ok_int(c);
-#endif
+static void drop_buffer_value(Buffer *b) {
+    if (b->data) fleon_free(b->data, b->capacity * sizeof(I));
+    b->data = 0; b->length = 0; b->capacity = 0;
 }
-static IntResult try_quot(I a, I b) { return !b ? int_result(0,4) : a == F_MIN && b == -1 ? int_result(0,3) : ok_int(a/b); }
-static int is_ok(IntResult r) { return r.error == 0; }
-static I value_or(IntResult r, I fallback) { return is_ok(r) ? r.value : fallback; }
-static I error_code(IntResult r) { return r.error; }
-static BufferResult buffer_error(I code) { BufferResult r = {0,0,0,code > 0 ? code : 1}; return r; }
-static BufferResult buffer_new(I capacity) {
-    if (capacity < 0 || capacity > (I)(((Size)-1)/sizeof(I))) return buffer_error(5);
-    BufferResult r = {0,0,(Size)capacity,0};
-    if (r.capacity) {
-        r.data = fleon_alloc(r.capacity*sizeof(I));
-        if (!r.data) return buffer_error(6);
+static Buffer empty_buffer(void) { Buffer b = {0, 0, 0}; return b; }
+static Buffer take_buffer_value(Buffer *p) { Buffer b = *p; *p = empty_buffer(); return b; }
+static int buffer_alloc(I capacity, Buffer *out) {
+    if (capacity < 0 || capacity > (I)(((Size)-1)/sizeof(I))) return 5;
+    Buffer b = {0, 0, (Size)capacity};
+    if (b.capacity) {
+        b.data = fleon_alloc(b.capacity * sizeof(I));
+        if (!b.data) return 6;
     }
-    return r;
+    *out = b;
+    return 0;
 }
-static IntResult buffer_push(BufferResult *r, I value) {
-    if (r->error) return error_int(r->error);
+static int buffer_push_value(Buffer *r, I value) {
     if (r->length == r->capacity) {
         Size next = r->capacity ? r->capacity * 2 : 4;
-        if (next < r->capacity || next > ((Size)-1)/sizeof(I)) return error_int(5);
-        I *data = fleon_alloc(next*sizeof(I));
-        if (!data) return error_int(6);
+        if (next < r->capacity || next > ((Size)-1)/sizeof(I)) return 5;
+        I *data = fleon_alloc(next * sizeof(I));
+        if (!data) return 6;
         for (Size i = 0; i < r->length; ++i) data[i] = r->data[i];
-        fleon_free(r->data,r->capacity*sizeof(I));
-        r->data = data; r->capacity = next;
+        fleon_free(r->data, r->capacity * sizeof(I));
+        r->data = data;
+        r->capacity = next;
     }
     r->data[r->length++] = value;
-    return ok_int(value);
-}
-static I buffer_len(BufferResult r) { return r.error ? 0 : (I)r.length; }
-static IntResult buffer_get(BufferResult r, I index) {
-    return r.error ? error_int(r.error) : index < 0 || index >= (I)r.length ? error_int(7) : ok_int(r.data[index]);
-}
-static int buffer_is_ok(BufferResult r) { return r.error == 0; }
-static I buffer_error_code(BufferResult r) { return r.error; }
-static BufferResult take_buffer(BufferResult *r) { BufferResult value = *r; *r = buffer_error(1); return value; }
-static void drop_buffer(BufferResult *r) {
-    if (r->data) fleon_free(r->data,r->capacity*sizeof(I));
-    *r = buffer_error(1);
+    return 0;
 }
 "#;
 
-fn ty(t: Type) -> &'static str {
+fn c_type(t: Type) -> String {
     match t {
-        Type::INT => "I",
-        Type::BOOL => "int",
-        Type::TEXT => "Text",
-        Type::INT_RESULT => "IntResult",
-        Type::BUFFER_RESULT => "BufferResult",
-        Type::BUFFER => unreachable!("Buffer is not directly materialized"),
-        _ => unreachable!("unsupported runtime layout rejected during analysis"),
+        Type::INT => "I".into(),
+        Type::BOOL => "int".into(),
+        Type::TEXT => "Text".into(),
+        Type::BUFFER => "Buffer".into(),
+        t => format!("F{}", t.index()),
     }
 }
 
 fn signature(f: &Function) -> String {
     let mut params = (0..f.params)
-        .map(|i| format!("{} v{i}", ty(f.locals[i])))
+        .map(|i| format!("{} v{i}", c_type(f.locals[i])))
         .collect::<Vec<_>>()
         .join(",");
     if params.is_empty() {
@@ -139,9 +114,243 @@ fn signature(f: &Function) -> String {
     }
     format!(
         "static {} fn_{}({params})",
-        f.result.map(ty).unwrap_or("void"),
+        f.result.map(c_type).unwrap_or_else(|| "void".into()),
         f.name
     )
+}
+
+fn emit_layout_asserts(out: &mut String, types: &Types, t: Type, index: usize) {
+    if let (Ok(wasm), Ok(native)) = (types.layout(t, 4), types.layout(t, 8)) {
+        writeln!(
+            out,
+            "#ifdef FLEON_WASM\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {}, \"F{index} wasm layout\");\n#else\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {}, \"F{index} native layout\");\n#endif",
+            wasm.size, wasm.align, native.size, native.align
+        )
+        .unwrap();
+    }
+}
+
+fn emit_drop_field(out: &mut String, types: &Types, ty: Type, target: &str) {
+    if !types.owns_resources(ty) {
+        return;
+    }
+    if ty == Type::BUFFER {
+        writeln!(out, "    drop_buffer_value(&{target});").unwrap();
+    } else {
+        writeln!(out, "    drop_{}(&{target});", ty.index()).unwrap();
+    }
+}
+
+fn emit_type_support(program: &Program) -> String {
+    let mut out = String::new();
+    let types = &program.types;
+    for index in 0..types.len() {
+        let t = types.type_at(index);
+        match types.kind(t) {
+            TypeKind::Result(value, error) => {
+                let name = format!("F{index}");
+                let value_ty = c_type(value);
+                let error_ty = c_type(error);
+                writeln!(out, "typedef struct {name} {name};").unwrap();
+                writeln!(
+                    out,
+                    "struct {name} {{ unsigned char tag; union {{ {value_ty} ok; {error_ty} err; }} u; }};"
+                )
+                .unwrap();
+                emit_layout_asserts(&mut out, types, t, index);
+                writeln!(
+                    out,
+                    "static {name} ok_{index}({value_ty} a) {{ {name} r = {{0}}; r.tag = 0; r.u.ok = a; return r; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static {name} err_{index}({error_ty} a) {{ {name} r = {{0}}; r.tag = 1; r.u.err = a; return r; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static int is_ok_{index}({name} r) {{ return r.tag == 0; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static int is_err_{index}({name} r) {{ return r.tag == 1; }}"
+                )
+                .unwrap();
+                if types.copyable(value) {
+                    writeln!(
+                        out,
+                        "static {value_ty} value_or_{index}({name} r, {value_ty} fallback) {{ return r.tag == 0 ? r.u.ok : fallback; }}"
+                    )
+                    .unwrap();
+                }
+                if types.copyable(error) {
+                    writeln!(
+                        out,
+                        "static {error_ty} error_or_{index}({name} r, {error_ty} fallback) {{ return r.tag == 1 ? r.u.err : fallback; }}"
+                    )
+                    .unwrap();
+                }
+                if error == Type::INT {
+                    writeln!(
+                        out,
+                        "static I error_code_{index}({name} r) {{ return r.tag == 1 ? r.u.err : 0; }}"
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    out,
+                    "static {name} empty_{index}(void) {{ {name} r = {{0}}; r.tag = 2; return r; }}"
+                )
+                .unwrap();
+                if types.owns_resources(t) {
+                    writeln!(
+                        out,
+                        "static {name} take_{index}({name} *p) {{ {name} r = *p; *p = empty_{index}(); return r; }}"
+                    )
+                    .unwrap();
+                    writeln!(out, "static void drop_{index}({name} *p) {{").unwrap();
+                    if types.owns_resources(value) {
+                        writeln!(out, "    if (p->tag == 0) {{").unwrap();
+                        emit_drop_field(&mut out, types, value, "p->u.ok");
+                        writeln!(out, "    }}").unwrap();
+                    }
+                    if types.owns_resources(error) {
+                        writeln!(out, "    if (p->tag == 1) {{").unwrap();
+                        emit_drop_field(&mut out, types, error, "p->u.err");
+                        writeln!(out, "    }}").unwrap();
+                    }
+                    writeln!(out, "    *p = empty_{index}();").unwrap();
+                    writeln!(out, "}}").unwrap();
+                }
+                if types.is_buffer_wrapper(t) {
+                    let ri = Type::INT_RESULT.index();
+                    writeln!(
+                        out,
+                        "static F{ri} buffer_push_{index}({name} *r, I value) {{\n    if (r->tag != 0) return err_{ri}(r->tag == 1 ? r->u.err : 1);\n    int code = buffer_push_value(&r->u.ok, value);\n    return code ? err_{ri}(code) : ok_{ri}(value);\n}}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "static I buffer_len_{index}({name} r) {{ return r.tag == 0 ? (I)r.u.ok.length : 0; }}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "static F{ri} buffer_get_{index}({name} r, I index) {{\n    if (r.tag != 0) return err_{ri}(r.tag == 1 ? r.u.err : 1);\n    return index < 0 || index >= (I)r.u.ok.length ? err_{ri}(7) : ok_{ri}(r.u.ok.data[index]);\n}}"
+                    )
+                    .unwrap();
+                }
+            }
+            TypeKind::Option(value) => {
+                let name = format!("F{index}");
+                let value_ty = c_type(value);
+                writeln!(out, "typedef struct {name} {name};").unwrap();
+                writeln!(
+                    out,
+                    "struct {name} {{ unsigned char tag; union {{ {value_ty} some; }} u; }};"
+                )
+                .unwrap();
+                emit_layout_asserts(&mut out, types, t, index);
+                writeln!(
+                    out,
+                    "static {name} some_{index}({value_ty} a) {{ {name} r = {{0}}; r.tag = 1; r.u.some = a; return r; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static {name} none_{index}(void) {{ {name} r = {{0}}; r.tag = 0; return r; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static int is_some_{index}({name} r) {{ return r.tag == 1; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static int is_none_{index}({name} r) {{ return r.tag == 0; }}"
+                )
+                .unwrap();
+                if types.copyable(value) {
+                    writeln!(
+                        out,
+                        "static {value_ty} value_or_{index}({name} r, {value_ty} fallback) {{ return r.tag == 1 ? r.u.some : fallback; }}"
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    out,
+                    "static {name} empty_{index}(void) {{ {name} r = {{0}}; r.tag = 2; return r; }}"
+                )
+                .unwrap();
+                if types.owns_resources(t) {
+                    writeln!(
+                        out,
+                        "static {name} take_{index}({name} *p) {{ {name} r = *p; *p = empty_{index}(); return r; }}"
+                    )
+                    .unwrap();
+                    writeln!(out, "static void drop_{index}({name} *p) {{").unwrap();
+                    writeln!(out, "    if (p->tag == 1) {{").unwrap();
+                    emit_drop_field(&mut out, types, value, "p->u.some");
+                    writeln!(out, "    }}").unwrap();
+                    writeln!(out, "    *p = empty_{index}();").unwrap();
+                    writeln!(out, "}}").unwrap();
+                }
+                if value == Type::BUFFER {
+                    writeln!(
+                        out,
+                        "static {name} buffer_try_new_{index}(I capacity) {{\n    Buffer b;\n    if (buffer_alloc(capacity, &b)) return none_{index}();\n    return some_{index}(b);\n}}"
+                    )
+                    .unwrap();
+                    let ri = Type::INT_RESULT.index();
+                    writeln!(
+                        out,
+                        "static F{ri} buffer_push_{index}({name} *r, I value) {{\n    if (r->tag != 1) return err_{ri}(1);\n    int code = buffer_push_value(&r->u.some, value);\n    return code ? err_{ri}(code) : ok_{ri}(value);\n}}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "static I buffer_len_{index}({name} r) {{ return r.tag == 1 ? (I)r.u.some.length : 0; }}"
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "static F{ri} buffer_get_{index}({name} r, I index) {{\n    if (r.tag != 1) return err_{ri}(1);\n    return index < 0 || index >= (I)r.u.some.length ? err_{ri}(7) : ok_{ri}(r.u.some.data[index]);\n}}"
+                    )
+                    .unwrap();
+                }
+            }
+            _ => {}
+        }
+    }
+    let ri = Type::INT_RESULT.index();
+    let br = Type::BUFFER_RESULT.index();
+    write!(
+        out,
+        r#"
+static F{ri} try_read_int(void) {{ I v, e; fleon_try_read_int(&v, &e); return e ? err_{ri}(e) : ok_{ri}(v); }}
+static F{ri} ok_int(I v) {{ return ok_{ri}(v); }}
+static F{ri} error_int(I code) {{ return err_{ri}(code > 0 ? code : 1); }}
+static F{ri} try_add(I a, I b) {{ I c; return __builtin_add_overflow(a, b, &c) ? err_{ri}(3) : ok_{ri}(c); }}
+static F{ri} try_sub(I a, I b) {{ I c; return __builtin_sub_overflow(a, b, &c) ? err_{ri}(3) : ok_{ri}(c); }}
+static F{ri} try_mul(I a, I b) {{
+#ifdef FLEON_WASM
+    if (a > 0 ? (b > F_MAX/a || b < F_MIN/a) :
+        a < 0 && (b < 0 ? a < F_MAX/b : b > 0 && a < F_MIN/b)) return err_{ri}(3);
+    return ok_{ri}(a * b);
+#else
+    I c; return __builtin_mul_overflow(a, b, &c) ? err_{ri}(3) : ok_{ri}(c);
+#endif
+}}
+static F{ri} try_quot(I a, I b) {{ return !b ? err_{ri}(4) : a == F_MIN && b == -1 ? err_{ri}(3) : ok_{ri}(a / b); }}
+static F{br} buffer_new(I capacity) {{ Buffer b; I e = buffer_alloc(capacity, &b); return e ? err_{br}(e) : ok_{br}(b); }}
+static F{br} buffer_error(I code) {{ return err_{br}(code > 0 ? code : 1); }}
+"#
+    )
+    .unwrap();
+    out
 }
 
 struct Lower<'a> {
@@ -149,6 +358,7 @@ struct Lower<'a> {
     next: usize,
     map: Option<&'a SourceMap>,
     owned: Vec<usize>,
+    local_types: Vec<Type>,
     types: &'a Types,
 }
 
@@ -170,10 +380,26 @@ impl Lower<'_> {
     fn temp(&mut self, t: Type, init: &str) -> String {
         let id = self.next;
         self.next += 1;
-        writeln!(self.c, "{} t{id} = {init};", ty(t)).unwrap();
+        writeln!(self.c, "{} t{id} = {init};", c_type(t)).unwrap();
         format!("t{id}")
     }
-
+    fn drop_place(&mut self, ty: Type, place: &str) {
+        if !self.types.owns_resources(ty) {
+            return;
+        }
+        if ty == Type::BUFFER {
+            writeln!(self.c, "drop_buffer_value(&{place});").unwrap();
+        } else {
+            writeln!(self.c, "drop_{}(&{place});", ty.index()).unwrap();
+        }
+    }
+    fn take_place(&self, ty: Type, place: &str) -> String {
+        if ty == Type::BUFFER {
+            format!("take_buffer_value(&{place})")
+        } else {
+            format!("take_{}(&{place})", ty.index())
+        }
+    }
     fn expr(&mut self, e: &Expr) -> String {
         use ExprKind::*;
         self.location(e.at);
@@ -189,31 +415,56 @@ impl Lower<'_> {
                 format!("((Text){{(const unsigned char *)\"{lit}\",{}}})", s.len())
             }
             Local(n) => format!("v{n}"),
-            MoveLocal(n) => self.temp(e.ty, &format!("take_buffer(&v{n})")),
+            MoveLocal(n) => {
+                let taken = self.take_place(e.ty, &format!("v{n}"));
+                self.temp(e.ty, &taken)
+            }
+            ResultOk(inner) => {
+                let id = e.ty.index();
+                let arg = self.expr(inner);
+                self.temp(e.ty, &format!("ok_{id}({arg})"))
+            }
+            ResultErr(inner) => {
+                let id = e.ty.index();
+                let arg = self.expr(inner);
+                self.temp(e.ty, &format!("err_{id}({arg})"))
+            }
+            OptionSome(inner) => {
+                let id = e.ty.index();
+                let arg = self.expr(inner);
+                self.temp(e.ty, &format!("some_{id}({arg})"))
+            }
+            OptionNone => {
+                let id = e.ty.index();
+                self.temp(e.ty, &format!("none_{id}()"))
+            }
             Call(n, args) => {
                 let lowered = args.iter().map(|a| self.expr(a)).collect::<Vec<_>>();
                 let args_text = lowered.join(",");
                 let name = match n.as_str() {
-                    "readInt" => "fleon_read_int".into(),
-                    "argInt" => "fleon_arg_int".into(),
-                    "argc" => "fleon_argc".into(),
-                    "tryReadInt" => "try_read_int".into(),
-                    "okInt" => "ok_int".into(),
-                    "errorInt" => "error_int".into(),
-                    "tryAdd" => "try_add".into(),
-                    "trySub" => "try_sub".into(),
-                    "tryMul" => "try_mul".into(),
-                    "tryDiv" => "try_quot".into(),
-                    "isOk" if args[0].ty == Type::BUFFER_RESULT => "buffer_is_ok".into(),
-                    "isOk" => "is_ok".into(),
-                    "valueOr" => "value_or".into(),
-                    "errorCode" if args[0].ty == Type::BUFFER_RESULT => "buffer_error_code".into(),
-                    "errorCode" => "error_code".into(),
-                    "bufferNew" => "buffer_new".into(),
-                    "bufferError" => "buffer_error".into(),
-                    "bufferPush" => "buffer_push".into(),
-                    "bufferLen" => "buffer_len".into(),
-                    "bufferGet" => "buffer_get".into(),
+                    "readInt" => "fleon_read_int".to_owned(),
+                    "argInt" => "fleon_arg_int".to_owned(),
+                    "argc" => "fleon_argc".to_owned(),
+                    "tryReadInt" => "try_read_int".to_owned(),
+                    "okInt" => "ok_int".to_owned(),
+                    "errorInt" => "error_int".to_owned(),
+                    "tryAdd" => "try_add".to_owned(),
+                    "trySub" => "try_sub".to_owned(),
+                    "tryMul" => "try_mul".to_owned(),
+                    "tryDiv" => "try_quot".to_owned(),
+                    "bufferNew" => "buffer_new".to_owned(),
+                    "bufferError" => "buffer_error".to_owned(),
+                    "bufferTryNew" => format!("buffer_try_new_{}", e.ty.index()),
+                    "isOk" => format!("is_ok_{}", args[0].ty.index()),
+                    "isErr" => format!("is_err_{}", args[0].ty.index()),
+                    "isSome" => format!("is_some_{}", args[0].ty.index()),
+                    "isNone" => format!("is_none_{}", args[0].ty.index()),
+                    "valueOr" => format!("value_or_{}", args[0].ty.index()),
+                    "errorOr" => format!("error_or_{}", args[0].ty.index()),
+                    "errorCode" => format!("error_code_{}", args[0].ty.index()),
+                    "bufferPush" => format!("buffer_push_{}", args[0].ty.index()),
+                    "bufferLen" => format!("buffer_len_{}", args[0].ty.index()),
+                    "bufferGet" => format!("buffer_get_{}", args[0].ty.index()),
                     n => format!("fn_{n}"),
                 };
                 let call_args = if n == "bufferPush" {
@@ -222,10 +473,21 @@ impl Lower<'_> {
                     args_text
                 };
                 let result = self.temp(e.ty, &format!("{name}({call_args})"));
-                if matches!(n.as_str(), "isOk" | "errorCode" | "bufferLen" | "bufferGet") {
+                if matches!(
+                    n.as_str(),
+                    "isOk"
+                        | "isErr"
+                        | "isSome"
+                        | "isNone"
+                        | "valueOr"
+                        | "errorOr"
+                        | "errorCode"
+                        | "bufferLen"
+                        | "bufferGet"
+                ) {
                     for (arg, lowered) in args.iter().zip(&lowered) {
                         if self.types.owns_resources(arg.ty) && !matches!(arg.kind, Local(_)) {
-                            writeln!(self.c, "drop_buffer(&{lowered});").unwrap();
+                            self.drop_place(arg.ty, lowered);
                         }
                     }
                 }
@@ -286,27 +548,26 @@ impl Lower<'_> {
                 Stmt::Set(slot, e) => {
                     let x = self.expr(e);
                     if self.types.owns_resources(e.ty) {
-                        writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
+                        self.drop_place(e.ty, &format!("v{slot}"));
                     }
                     writeln!(self.c, "v{slot} = {x};").unwrap();
                 }
                 Stmt::Print(e) => {
                     let arg = self.expr(e);
                     match e.ty {
-                        Type::INT => writeln!(self.c,"fleon_print_int({arg});"),
+                        Type::INT => writeln!(self.c, "fleon_print_int({arg});"),
                         Type::BOOL => writeln!(self.c,"fleon_print_text((const unsigned char *)({arg} ? \"true\" : \"false\"), {arg} ? 4 : 5);"),
-                        Type::TEXT => writeln!(self.c,"fleon_print_text(({arg}).data, ({arg}).size);"),
-                        Type::INT_RESULT => unreachable!("IntResult cannot be printed"),
-                        Type::BUFFER | Type::BUFFER_RESULT => unreachable!("owned values cannot be printed"),
-                        _ => unreachable!("unsupported runtime layout"),
-                    }.unwrap();
+                        Type::TEXT => writeln!(self.c, "fleon_print_text(({arg}).data, ({arg}).size);"),
+                        _ => unreachable!("non-scalar value cannot be printed"),
+                    }
+                    .unwrap();
                 }
                 Stmt::Return(e) => {
                     let mut arg = self.expr(e);
-                    if e.ty == Type::BUFFER_RESULT
+                    if self.types.owns_resources(e.ty)
                         && let ExprKind::Local(slot) = e.kind
                     {
-                        arg = format!("take_buffer(&v{slot})");
+                        arg = self.take_place(e.ty, &format!("v{slot}"));
                     }
                     let result = self.temp(e.ty, &arg);
                     self.cleanup();
@@ -340,7 +601,8 @@ impl Lower<'_> {
                 }
                 Stmt::Break(drops) | Stmt::Continue(drops) => {
                     for slot in drops {
-                        writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
+                        let ty = self.local_types[*slot];
+                        self.drop_place(ty, &format!("v{slot}"));
                     }
                     self.c.push_str(if matches!(s, Stmt::Break(_)) {
                         "break;\n"
@@ -348,14 +610,18 @@ impl Lower<'_> {
                         "continue;\n"
                     });
                 }
-                Stmt::Drop(slot) => writeln!(self.c, "drop_buffer(&v{slot});").unwrap(),
+                Stmt::Drop(slot) => {
+                    let ty = self.local_types[*slot];
+                    self.drop_place(ty, &format!("v{slot}"));
+                }
             }
         }
     }
 
     fn cleanup(&mut self) {
         for slot in self.owned.clone().into_iter().rev() {
-            writeln!(self.c, "drop_buffer(&v{slot});").unwrap();
+            let ty = self.local_types[slot];
+            self.drop_place(ty, &format!("v{slot}"));
         }
     }
 }
@@ -369,11 +635,13 @@ pub(super) fn emit_debug(program: &Program, map: &SourceMap) -> String {
 }
 
 fn lower(program: &Program, map: Option<&SourceMap>) -> String {
+    let support = emit_type_support(program);
     let mut out = Lower {
-        c: PRELUDE.into(),
+        c: format!("{PRELUDE}{support}"),
         next: 0,
         map,
         owned: Vec::new(),
+        local_types: Vec::new(),
         types: &program.types,
     };
     for f in &program.functions {
@@ -391,6 +659,7 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
             out.location(f.at);
         }
         writeln!(out.c, "{} {{\nenter();", signature(f)).unwrap();
+        out.local_types = f.locals.clone();
         out.owned = f
             .locals
             .iter()
@@ -399,9 +668,14 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
             .collect();
         for (i, local) in f.locals.iter().enumerate().skip(f.params) {
             if program.types.owns_resources(*local) {
-                writeln!(out.c, "{} v{i} = buffer_error(1);", ty(*local)).unwrap();
+                let init = if *local == Type::BUFFER {
+                    "empty_buffer()".to_owned()
+                } else {
+                    format!("empty_{}()", local.index())
+                };
+                writeln!(out.c, "{} v{i} = {init};", c_type(*local)).unwrap();
             } else {
-                writeln!(out.c, "{} v{i};", ty(*local)).unwrap();
+                writeln!(out.c, "{} v{i};", c_type(*local)).unwrap();
             }
         }
         out.block(&f.body);

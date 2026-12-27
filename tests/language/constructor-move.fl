@@ -1,0 +1,5 @@
+fn main() {
+    let a = bufferTryNew(1)
+    let b = Some(a)
+    print(bufferLen(a))
+}

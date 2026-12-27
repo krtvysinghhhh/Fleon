@@ -1,1 +1,1 @@
-Option<Result<Buffer, Int>> has no runtime layout yet
+Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>

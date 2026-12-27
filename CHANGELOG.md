@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Implemented general structural `Result<T, E>` and `Option<T>` layouts,
+  constructors, inspection helpers and recursive owned-value cleanup across
+  the evaluator, native backend and WebAssembly, with target layout assertions.
 - Interned structural type identities and recursive ownership classification.
 
 - Added branch ownership joins, loop-local moves, break and continue cleanup,

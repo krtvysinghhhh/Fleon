@@ -1,0 +1,1 @@
+isSome requires an Option value, found Result<Int, Int>

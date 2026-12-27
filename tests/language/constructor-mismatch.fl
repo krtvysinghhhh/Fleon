@@ -1,0 +1,2 @@
+fn f() -> Result<Int, Int> { return Ok(true) }
+fn main() {}

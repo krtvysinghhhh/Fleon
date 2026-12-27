@@ -1,0 +1,2 @@
+fn fail() -> Result<Int, Text> { return Ok(1) }
+fn main() { print(errorCode(fail())) }

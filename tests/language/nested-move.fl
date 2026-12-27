@@ -1,0 +1,6 @@
+fn take(x: Option<Buffer>) -> Int { return bufferLen(x) }
+fn main() {
+    let a = bufferTryNew(1)
+    print(take(a))
+    print(bufferLen(a))
+}
