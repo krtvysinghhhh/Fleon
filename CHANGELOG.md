@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added read-only borrowed parameters (`&T`, explicit `&arg` call syntax)
+  across parser, typed IR, IR verifier, evaluator, native C (`const T *`), and
+  WebAssembly, with call-site aliasing checks, borrow forwarding, temporary
+  borrow cleanup, and cross-backend/sanitizer/allocation-failure tests.
 - Added a typed-IR structural verifier invoked after parsing and optimization,
   and asserted structural tag/payload offsets and scalar layouts in generated C.
 - Added `match` pattern matching with exhaustive/unreachable checks, nested

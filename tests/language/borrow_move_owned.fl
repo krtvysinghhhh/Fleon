@@ -1,0 +1,12 @@
+fn take(buf: Result<Buffer, Int>) -> Int {
+  return bufferLen(buf)
+}
+
+fn bad(buf: &Result<Buffer, Int>) -> Int {
+  return take(buf)
+}
+
+fn main() {
+  let buf = bufferNew(1)
+  print(bad(&buf))
+}

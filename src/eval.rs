@@ -138,6 +138,7 @@ impl<'a> Eval<'a> {
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Local(i) => slots[*i].clone().expect("initialized binding"),
             ExprKind::MoveLocal(i) => slots[*i].take().expect("available owned binding"),
+            ExprKind::Borrow(inner) => self.expr(inner, slots, depth + 1)?,
             ExprKind::ResultOk(inner) => {
                 Value::ResultOk(Box::new(self.expr(inner, slots, depth + 1)?))
             }

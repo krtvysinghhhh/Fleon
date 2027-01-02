@@ -76,10 +76,15 @@ impl Cursor<'_> {
         }
     }
 }
+struct CallSig {
+    params: Vec<(Type, bool)>,
+    ret: Type,
+    user_call: bool,
+}
 struct Func {
     name: String,
     at: usize,
-    params: Vec<(String, Type)>,
+    params: Vec<(String, Type, bool)>,
     ret: Type,
     body: usize,
 }
@@ -95,6 +100,7 @@ pub struct Function {
     pub at: usize,
     pub local_names: Vec<String>,
     pub params: usize,
+    pub borrowed_params: Vec<bool>,
     pub result: Option<Type>,
     pub locals: Vec<Type>,
     pub body: Vec<Stmt>,
@@ -145,6 +151,7 @@ pub enum ExprKind {
     Text(String),
     Local(usize),
     MoveLocal(usize),
+    Borrow(Box<Expr>),
     ResultOk(Box<Expr>),
     ResultErr(Box<Expr>),
     OptionSome(Box<Expr>),
@@ -169,6 +176,8 @@ struct Body<'a> {
     loops: Vec<usize>,
     nesting: usize,
     moved: HashSet<usize>,
+    borrowed: HashSet<usize>,
+    active_borrows: Vec<usize>,
     expr_block_loops: Vec<usize>,
 }
 impl Body<'_> {
@@ -221,6 +230,15 @@ impl Body<'_> {
         let ExprKind::Local(slot) = arg.kind else {
             return Ok(());
         };
+        if self.borrowed.contains(&slot) {
+            return Err(error(arg.at, "cannot move borrowed owned value"));
+        }
+        if self.active_borrows.contains(&slot) {
+            return Err(error(
+                arg.at,
+                "cannot move owned value while it is borrowed",
+            ));
+        }
         if self.loops.last().is_some_and(|&first| slot < first) {
             return Err(error(arg.at, "cannot move a loop-carried owned value"));
         }
@@ -592,18 +610,20 @@ impl Body<'_> {
             _ => unreachable!("constructor name"),
         }
     }
-    fn signature(&mut self, name: &str, at: usize) -> Result<(Vec<Type>, Type, bool)> {
-        let fixed = match name {
-            "argInt" => (vec![Type::INT], Type::INT, false),
+    fn signature(&mut self, name: &str, at: usize) -> Result<CallSig> {
+        let (params, ret, user_call) = match name {
+            "argInt" => (vec![(Type::INT, false)], Type::INT, false),
             "readInt" | "argc" => (vec![], Type::INT, false),
             "tryReadInt" => (vec![], Type::INT_RESULT, false),
-            "okInt" | "errorInt" => (vec![Type::INT], Type::INT_RESULT, false),
-            "tryAdd" | "trySub" | "tryMul" | "tryDiv" => {
-                (vec![Type::INT, Type::INT], Type::INT_RESULT, false)
-            }
-            "bufferNew" | "bufferError" => (vec![Type::INT], Type::BUFFER_RESULT, false),
+            "okInt" | "errorInt" => (vec![(Type::INT, false)], Type::INT_RESULT, false),
+            "tryAdd" | "trySub" | "tryMul" | "tryDiv" => (
+                vec![(Type::INT, false), (Type::INT, false)],
+                Type::INT_RESULT,
+                false,
+            ),
+            "bufferNew" | "bufferError" => (vec![(Type::INT, false)], Type::BUFFER_RESULT, false),
             "bufferTryNew" => (
-                vec![Type::INT],
+                vec![(Type::INT, false)],
                 self.c.types.intern(TypeKind::Option(Type::BUFFER)),
                 false,
             ),
@@ -612,10 +632,18 @@ impl Body<'_> {
                     .funcs
                     .get(name)
                     .ok_or_else(|| error(at, &format!("unknown function `{name}`")))?;
-                (f.params.iter().map(|(_, t)| *t).collect(), f.ret, true)
+                (
+                    f.params.iter().map(|(_, t, b)| (*t, *b)).collect(),
+                    f.ret,
+                    true,
+                )
             }
         };
-        Ok(fixed)
+        Ok(CallSig {
+            params,
+            ret,
+            user_call,
+        })
     }
     fn predicate_call(&mut self, name: &str, at: usize) -> Result<(Type, ExprKind)> {
         if self.c.eat(&Kind::RParen) {
@@ -758,6 +786,12 @@ impl Body<'_> {
                     "bufferPush requires a mutable buffer binding",
                 ));
             }
+            if self.active_borrows.contains(&slot) {
+                return Err(error(
+                    args[0].at,
+                    "cannot mutate owned value while it is borrowed",
+                ));
+            }
         }
         for arg in &args {
             if self.c.types.owns_resources(arg.ty)
@@ -789,20 +823,51 @@ impl Body<'_> {
             "bufferPush" | "bufferLen" | "bufferGet" => return self.buffer_call(name, at),
             _ => {}
         }
-        let (params, ret, user_call) = self.signature(name, at)?;
+        let CallSig {
+            params,
+            ret,
+            user_call,
+        } = self.signature(name, at)?;
+        let saved_borrows = self.active_borrows.len();
         let mut args = Vec::new();
         if !self.c.eat(&Kind::RParen) {
             loop {
-                let want = params
+                let (want, want_borrow) = params
                     .get(args.len())
                     .copied()
                     .ok_or_else(|| error(at, "wrong number of arguments"))?;
-                let mut arg = self.expr_expected(0, Some(want))?;
-                self.check(&arg, want, "argument")?;
-                if user_call {
-                    self.move_local_if_owned(&mut arg, want)?;
+                if self.c.eat(&Kind::Amp) {
+                    let amp_at = self.c.tokens[self.c.i - 1].at;
+                    if !want_borrow {
+                        return Err(error(
+                            amp_at,
+                            "cannot pass borrowed argument `&` to value parameter",
+                        ));
+                    }
+                    let inner = self.expr_expected(0, Some(want))?;
+                    self.check(&inner, want, "argument")?;
+                    if let ExprKind::Local(slot) = inner.kind {
+                        self.active_borrows.push(slot);
+                    }
+                    args.push(Expr {
+                        ty: want,
+                        kind: ExprKind::Borrow(Box::new(inner)),
+                        at: amp_at,
+                    });
+                } else {
+                    if want_borrow {
+                        return Err(error(
+                            self.c.tokens[self.c.i].at,
+                            "expected borrowed argument `&` for borrowed parameter",
+                        ));
+                    }
+                    let mut arg = self.expr_expected(0, Some(want))?;
+                    self.check(&arg, want, "argument")?;
+                    if user_call {
+                        self.move_local_if_owned(&mut arg, want)?;
+                    }
+                    args.push(arg);
                 }
-                args.push(arg);
                 if self.c.eat(&Kind::RParen) {
                     break;
                 }
@@ -812,6 +877,7 @@ impl Body<'_> {
                 }
             }
         }
+        self.active_borrows.truncate(saved_borrows);
         if args.len() != params.len() {
             return Err(error(at, "wrong number of arguments"));
         }
@@ -870,6 +936,12 @@ impl Body<'_> {
                 let x = self.expr_expected(0, expected)?;
                 self.c.need(Kind::RParen)?;
                 (x.ty, x.kind)
+            }
+            Kind::Amp => {
+                return Err(error(
+                    at,
+                    "borrow `&` is only allowed for borrowed function parameters",
+                ));
             }
             _ => return Err(error(at, "expected expression")),
         };
@@ -1037,6 +1109,12 @@ impl Body<'_> {
                     .ok_or_else(|| error(at, "return outside value function"))?;
                 let value = self.expr_expected(0, Some(ty))?;
                 self.check(&value, ty, "return value")?;
+                if self.c.types.owns_resources(ty)
+                    && let ExprKind::Local(slot) = value.kind
+                    && self.borrowed.contains(&slot)
+                {
+                    return Err(error(value.at, "cannot return borrowed owned value"));
+                }
                 return Ok((Stmt::Return(value), true));
             }
             Kind::Print => {
@@ -1220,20 +1298,21 @@ pub fn parse(source: &str) -> Result<Program> {
         if !c.eat(&Kind::RParen) {
             loop {
                 let n = c.name()?;
-                if params.iter().any(|(p, _)| p == &n) {
+                if params.iter().any(|(p, _, _)| p == &n) {
                     return Err(c.err("duplicate parameter"));
                 }
-                let t = if c.eat(&Kind::Colon) {
-                    c.ty()?
+                let (t, borrowed) = if c.eat(&Kind::Colon) {
+                    let borrowed = c.eat(&Kind::Amp);
+                    (c.ty()?, borrowed)
                 } else {
-                    Type::INT
+                    (Type::INT, false)
                 };
                 if !t.materializable() {
                     return Err(
                         c.err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>")
                     );
                 }
-                params.push((n, t));
+                params.push((n, t, borrowed));
                 if params.len() > 8 {
                     return Err(c.err("runtime supports up to eight parameters"));
                 }
@@ -1300,10 +1379,15 @@ pub fn parse(source: &str) -> Result<Program> {
             loops: Vec::new(),
             nesting: 0,
             moved: HashSet::new(),
+            borrowed: HashSet::new(),
+            active_borrows: Vec::new(),
             expr_block_loops: Vec::new(),
         };
-        for (p, t) in &f.params {
-            b.bind(p.clone(), *t, false)?;
+        for (p, t, borrowed) in &f.params {
+            let slot = b.bind(p.clone(), *t, false)?;
+            if *borrowed {
+                b.borrowed.insert(slot);
+            }
         }
         let (body, returns) = b.block()?;
         if result.is_some() && !returns {
@@ -1314,6 +1398,7 @@ pub fn parse(source: &str) -> Result<Program> {
             at: f.at,
             local_names: b.local_names,
             params: f.params.len(),
+            borrowed_params: f.params.iter().map(|(_, _, borrowed)| *borrowed).collect(),
             result,
             locals: b.locals,
             body,
@@ -1450,6 +1535,12 @@ pub fn verify(program: &Program) -> Result<()> {
         if function.params > function.locals.len() {
             return Err(error(function.at, "parameter count exceeds locals"));
         }
+        if function.borrowed_params.len() != function.params {
+            return Err(error(
+                function.at,
+                "borrowed parameter flags do not match parameter count",
+            ));
+        }
         for ty in &function.locals {
             validate_type(&program.types, *ty).map_err(|e| error(function.at, &e))?;
         }
@@ -1482,6 +1573,13 @@ struct Verify<'a> {
 }
 
 impl Verify<'_> {
+    fn is_borrowed(&self, slot: usize) -> bool {
+        self.function
+            .borrowed_params
+            .get(slot)
+            .copied()
+            .unwrap_or(false)
+    }
     fn local(&self, slot: usize, at: usize) -> Result<Type> {
         self.function
             .locals
@@ -1530,6 +1628,12 @@ impl Verify<'_> {
                         .ok_or_else(|| error(e.at, "IR verifier: return in entry function"))?;
                     self.expr(e)?;
                     self.expect(e, ty, "return value")?;
+                    if self.program.types.owns_resources(ty)
+                        && let ExprKind::Local(slot) = e.kind
+                        && self.is_borrowed(slot)
+                    {
+                        return Err(error(e.at, "IR verifier: return of borrowed owned value"));
+                    }
                 }
                 Stmt::If(cond, yes, no) => {
                     self.expr(cond)?;
@@ -1567,12 +1671,18 @@ impl Verify<'_> {
                         if !self.program.types.owns_resources(ty) {
                             return Err(error(0, "IR verifier: drop of copyable local"));
                         }
+                        if self.is_borrowed(*slot) {
+                            return Err(error(0, "IR verifier: drop of borrowed parameter"));
+                        }
                     }
                 }
                 Stmt::Drop(slot) => {
                     let ty = self.local(*slot, 0)?;
                     if !self.program.types.owns_resources(ty) {
                         return Err(error(0, "IR verifier: drop of copyable local"));
+                    }
+                    if self.is_borrowed(*slot) {
+                        return Err(error(0, "IR verifier: drop of borrowed parameter"));
                     }
                 }
             }
@@ -1594,9 +1704,20 @@ impl Verify<'_> {
             ExprKind::Local(slot) | ExprKind::MoveLocal(slot) => {
                 let ty = self.local(*slot, e.at)?;
                 self.expect(e, ty, "local")?;
-                if matches!(&e.kind, ExprKind::MoveLocal(_)) && !types.owns_resources(ty) {
-                    return Err(error(e.at, "IR verifier: move of copyable local"));
+                if matches!(&e.kind, ExprKind::MoveLocal(_)) {
+                    if !types.owns_resources(ty) {
+                        return Err(error(e.at, "IR verifier: move of copyable local"));
+                    }
+                    if self.is_borrowed(*slot) {
+                        return Err(error(e.at, "IR verifier: move of borrowed parameter"));
+                    }
                 }
+            }
+            ExprKind::Borrow(_) => {
+                return Err(error(
+                    e.at,
+                    "IR verifier: borrow expression outside borrowed parameter",
+                ));
             }
             ExprKind::ResultOk(inner) => {
                 let TypeKind::Result(value, _) = types.kind(e.ty) else {
@@ -1803,8 +1924,11 @@ impl Verify<'_> {
     }
     fn call(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<()> {
         let types = &self.program.types;
-        for arg in args {
-            self.expr(arg)?;
+        let is_user = self.functions.contains_key(name);
+        if !is_user {
+            for arg in args {
+                self.expr(arg)?;
+            }
         }
         let arity = |n: usize| -> Result<()> {
             if args.len() == n {
@@ -1908,6 +2032,28 @@ impl Verify<'_> {
                     return Err(error(e.at, "IR verifier: wrong user call arity"));
                 }
                 for (index, arg) in args.iter().enumerate() {
+                    let want_borrow = function.borrowed_params[index];
+                    match &arg.kind {
+                        ExprKind::Borrow(inner) => {
+                            if !want_borrow {
+                                return Err(error(
+                                    arg.at,
+                                    "IR verifier: borrow passed to value parameter",
+                                ));
+                            }
+                            self.expr(inner)?;
+                            self.expect(inner, arg.ty, "borrowed argument")?;
+                        }
+                        _ => {
+                            if want_borrow {
+                                return Err(error(
+                                    arg.at,
+                                    "IR verifier: missing borrow for borrowed parameter",
+                                ));
+                            }
+                            self.expr(arg)?;
+                        }
+                    }
                     self.expect(arg, function.locals[index], "argument")?;
                 }
                 let result = function
@@ -2020,7 +2166,7 @@ fn fold(e: &mut Expr) {
             fold(inner);
             None
         }
-        ExprKind::Propagate(inner) => {
+        ExprKind::Propagate(inner) | ExprKind::Borrow(inner) => {
             fold(inner);
             None
         }
@@ -2130,6 +2276,25 @@ mod tests {
             arms[0].drops.clear();
         }
         assert!(verify(&matched).unwrap_err().contains("match arm drops"));
+
+        let mut borrowed = parse(
+            "fn inspect(b: &Result<Buffer, Int>) -> Int { return bufferLen(b) } fn main() { let a = bufferNew(1) print(inspect(&a)) }",
+        )
+        .unwrap();
+        assert!(verify(&borrowed).is_ok());
+        borrowed.functions[0].body.push(Stmt::Drop(0));
+        assert!(
+            verify(&borrowed)
+                .unwrap_err()
+                .contains("drop of borrowed parameter")
+        );
+        borrowed.functions[0].body.pop();
+        borrowed.functions[0].borrowed_params = vec![false];
+        assert!(
+            verify(&borrowed)
+                .unwrap_err()
+                .contains("borrow passed to value parameter")
+        );
     }
     #[test]
     fn checks_forward_calls_and_else_if() {

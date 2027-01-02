@@ -1,0 +1,9 @@
+fn bad(buf: &Result<Buffer, Int>) -> Result<Buffer, Int> {
+  return buf
+}
+
+fn main() {
+  let buf = bufferNew(1)
+  let out = bad(&buf)
+  print(bufferLen(out))
+}

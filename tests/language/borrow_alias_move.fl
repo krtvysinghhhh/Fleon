@@ -1,0 +1,8 @@
+fn both(a: &Result<Buffer, Int>, b: Result<Buffer, Int>) -> Int {
+  return bufferLen(a) + bufferLen(b)
+}
+
+fn main() {
+  let buf = bufferNew(1)
+  print(both(&buf, buf))
+}

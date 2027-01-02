@@ -106,7 +106,13 @@ fn c_type(t: Type) -> String {
 
 fn signature(f: &Function) -> String {
     let mut params = (0..f.params)
-        .map(|i| format!("{} v{i}", c_type(f.locals[i])))
+        .map(|i| {
+            if f.borrowed_params[i] {
+                format!("const {} *v{i}", c_type(f.locals[i]))
+            } else {
+                format!("{} v{i}", c_type(f.locals[i]))
+            }
+        })
         .collect::<Vec<_>>()
         .join(",");
     if params.is_empty() {
@@ -402,12 +408,16 @@ struct Lower<'a> {
     map: Option<&'a SourceMap>,
     owned: Vec<usize>,
     local_types: Vec<Type>,
+    borrowed_params: Vec<bool>,
     owned_temps: Vec<(Type, String)>,
     result: Option<Type>,
     types: &'a Types,
 }
 
 impl Lower<'_> {
+    fn is_borrowed(&self, slot: usize) -> bool {
+        self.borrowed_params.get(slot).copied().unwrap_or(false)
+    }
     fn location(&mut self, at: usize) {
         if let Some((path, line, _)) = self.map.and_then(|map| map.location(at)) {
             write!(self.c, "#line {line} \"").unwrap();
@@ -503,11 +513,18 @@ impl Lower<'_> {
             Int(n) => Self::c_int_literal(*n),
             Bool(b) => i32::from(*b).to_string(),
             Text(s) => Self::c_text(s),
-            Local(n) => format!("v{n}"),
+            Local(n) => {
+                if self.is_borrowed(*n) {
+                    format!("(*v{n})")
+                } else {
+                    format!("v{n}")
+                }
+            }
             MoveLocal(n) => {
                 let taken = self.take_place(e.ty, &format!("v{n}"));
                 self.temp(e.ty, &taken)
             }
+            Borrow(_) => unreachable!("verified borrow outside call"),
             ResultOk(inner) => {
                 let id = e.ty.index();
                 let arg = self.expr(inner);
@@ -557,7 +574,31 @@ impl Lower<'_> {
                 dummy
             }
             Call(n, args) => {
-                let lowered = args.iter().map(|a| self.expr(a)).collect::<Vec<_>>();
+                let mut borrowed_temps: Vec<(Type, String)> = Vec::new();
+                let mut lowered = Vec::with_capacity(args.len());
+                for arg in args {
+                    if let Borrow(inner) = &arg.kind {
+                        let ptr = if let Local(slot) = inner.kind {
+                            if self.is_borrowed(slot) {
+                                format!("v{slot}")
+                            } else {
+                                format!("&v{slot}")
+                            }
+                        } else {
+                            let val = self.expr(inner);
+                            if self.types.owns_resources(inner.ty) {
+                                borrowed_temps.push((inner.ty, val.clone()));
+                                format!("&{val}")
+                            } else {
+                                let tmp = self.raw_temp(inner.ty, &val);
+                                format!("&{tmp}")
+                            }
+                        };
+                        lowered.push(ptr);
+                    } else {
+                        lowered.push(self.expr(arg));
+                    }
+                }
                 let args_text = lowered.join(",");
                 let name = match n.as_str() {
                     "readInt" => "fleon_read_int".to_owned(),
@@ -638,8 +679,12 @@ impl Lower<'_> {
                         }
                     }
                 } else {
+                    for (ty, name) in borrowed_temps.into_iter().rev() {
+                        self.drop_place(ty, &name);
+                        self.forget_temp(&name);
+                    }
                     for (arg, lowered) in args.iter().zip(&lowered) {
-                        if self.types.owns_resources(arg.ty) {
+                        if !matches!(arg.kind, Borrow(_)) && self.types.owns_resources(arg.ty) {
                             self.forget_temp(lowered);
                         }
                     }
@@ -958,6 +1003,7 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         map,
         owned: Vec::new(),
         local_types: Vec::new(),
+        borrowed_params: Vec::new(),
         owned_temps: Vec::new(),
         result: None,
         types: &program.types,
@@ -978,13 +1024,18 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         }
         writeln!(out.c, "{} {{\nenter();", signature(f)).unwrap();
         out.local_types = f.locals.clone();
+        out.borrowed_params = f.borrowed_params.clone();
         out.result = f.result;
         out.owned_temps.clear();
         out.owned = f
             .locals
             .iter()
             .enumerate()
-            .filter_map(|(slot, ty)| program.types.owns_resources(*ty).then_some(slot))
+            .filter_map(|(slot, ty)| {
+                (program.types.owns_resources(*ty)
+                    && !f.borrowed_params.get(slot).copied().unwrap_or(false))
+                .then_some(slot)
+            })
             .collect();
         for (i, local) in f.locals.iter().enumerate().skip(f.params) {
             if program.types.owns_resources(*local) {

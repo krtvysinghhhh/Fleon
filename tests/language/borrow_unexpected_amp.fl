@@ -1,0 +1,8 @@
+fn lenOf(a: Result<Buffer, Int>) -> Int {
+  return bufferLen(a)
+}
+
+fn main() {
+  let buf = bufferNew(1)
+  print(lenOf(&buf))
+}

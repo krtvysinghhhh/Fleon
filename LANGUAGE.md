@@ -4,7 +4,9 @@
 
 A program contains one `fn main() { ... }` entry point. Before `main`, declare
 functions with typed parameters and a return type, such as
-`fn double(value: Int) -> Int { return value * 2 }`. Supported types are
+`fn double(value: Int) -> Int { return value * 2 }`. Parameters may also be
+read-only borrows using `&T` (for example `fn sum(buf: &Result<Buffer, Int>) -> Int`),
+called explicitly with `&expr`. Supported types are
 `Int`, `Bool`, `Text`, `Buffer`, and structural `Result<T, E>` and `Option<T>`
 types built recursively from them. `IntResult` remains a compatibility
 spelling for `Result<Int, Int>`. `Buffer` must be wrapped in `Result` or
@@ -100,6 +102,13 @@ inherited recursively: a `Result` or `Option` that contains a `Buffer` at any
 depth is owned. A mutable owning binding can be reassigned from a fresh value,
 releasing its previous storage. Passing one to an owning user-function
 parameter moves it and later use by the caller is a compile-time error.
+Passing `&value` to a read-only borrowed parameter (`&T`) lends access for the
+duration of the call without moving ownership; borrowed parameters may be
+inspected, forwarded via `&param`, or read repeatedly (including across loop
+iterations), and cannot be moved, mutated, or returned as owned values. Passing
+`&temp` for an owned temporary destroys the temporary after the call returns.
+Moving or mutating a local in the same call where it is borrowed is rejected at
+compile time.
 Returning one transfers ownership to the caller. The compiler inserts
 recursive destruction at scope and function exits, including early returns,
 `?` propagation, match arm exits, break and continue, and clears moved values
@@ -133,7 +142,7 @@ passing hosted job for the exact revision.
 
 ## Unsupported features
 
-User-defined generic types, structs and enums, references and borrowed
-parameters, broader heap collections, error-type conversion in `?`,
-user-facing unsafe code, concurrency, and implicit conversions are not
+User-defined generic types, structs and enums, mutable borrows (`&mut`),
+local or returned references, broader heap collections, error-type conversion
+in `?`, user-facing unsafe code, concurrency, and implicit conversions are not
 supported. The language remains experimental through the 0.x series.

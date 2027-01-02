@@ -32,6 +32,7 @@ enum Kind {
     LessEqual,
     GreaterEqual,
     Bang,
+    Amp,
     And,
     Or,
     Let,
@@ -73,13 +74,18 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
         }
         let at = i;
         let kind = match bytes[i] {
-            b'&' | b'|' if bytes.get(i + 1) == Some(&bytes[i]) => {
-                i += 2;
-                if bytes[at] == b'&' {
+            b'&' => {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'&' {
+                    i += 1;
                     Kind::And
                 } else {
-                    Kind::Or
+                    Kind::Amp
                 }
+            }
+            b'|' if bytes.get(i + 1) == Some(&b'|') => {
+                i += 2;
+                Kind::Or
             }
             b'(' => {
                 i += 1;

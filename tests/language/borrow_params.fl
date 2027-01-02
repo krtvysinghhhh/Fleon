@@ -1,0 +1,66 @@
+fn sumBuffer(buf: &Result<Buffer, Int>) -> Int {
+    var total = 0
+    let n = bufferLen(buf)
+    for i in range(0, n) {
+        total = total + valueOr(bufferGet(buf, i), 0)
+    }
+    return total
+}
+
+fn forwardSum(buf: &Result<Buffer, Int>) -> Int {
+    return sumBuffer(&buf)
+}
+
+fn sumPair(a: &Result<Buffer, Int>, b: &Result<Buffer, Int>) -> Int {
+    return sumBuffer(&a) + sumBuffer(&b)
+}
+
+fn optLen(buf: &Option<Buffer>) -> Int {
+    if isSome(buf) {
+        return bufferLen(buf)
+    }
+    return -1
+}
+
+fn addBorrowedInt(x: &Int) -> Int {
+    return x + 5
+}
+
+fn unwrapCopyable(r: &Result<Int, Int>) -> Result<Int, Int> {
+    let v = r?
+    return Ok(v * 2)
+}
+
+fn matchCopyable(r: &Result<Int, Int>) -> Int {
+    return match r {
+        Ok(v) => v + 1,
+        Err(e) => -e,
+    }
+}
+
+fn main() {
+    var buf = bufferNew(2)
+    for i in range(1, 4) {
+        let pushed = bufferPush(buf, i * 10)
+        print(sumBuffer(&buf))
+    }
+    print(forwardSum(&buf))
+    print(sumPair(&buf, &buf))
+    print(sumBuffer(&bufferNew(2)))
+
+    var opt = bufferTryNew(2)
+    let p = bufferPush(opt, 7)
+    print(optLen(&opt))
+    print(optLen(&bufferTryNew(-1)))
+
+    let n = 12
+    print(addBorrowedInt(&n))
+    print(addBorrowedInt(&3))
+
+    let ok: Result<Int, Int> = Ok(21)
+    let err: Result<Int, Int> = Err(9)
+    print(valueOr(unwrapCopyable(&ok), 0))
+    print(errorCode(unwrapCopyable(&err)))
+    print(matchCopyable(&ok))
+    print(matchCopyable(&err))
+}

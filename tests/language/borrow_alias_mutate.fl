@@ -1,0 +1,8 @@
+fn both(a: &Result<Buffer, Int>, n: Int) -> Int {
+  return bufferLen(a) + n
+}
+
+fn main() {
+  var buf = bufferNew(1)
+  print(both(&buf, valueOr(bufferPush(buf, 5), 0)))
+}

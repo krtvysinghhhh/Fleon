@@ -18,7 +18,16 @@ integration tests, 37 language cases per backend, generated checks, deterministi
 source mutations, tooling suites, allocation-failure injection and sanitizer
 memory checks. Hosted verification for the updated checkpoint is pending.
 
-Remaining: borrowed parameters and references, general loop-carried moves,
-user-defined structs/enums and generic types, error-type conversion in `?`,
-general collections, recursive type definitions, closures, FFI, concurrency and
-self-hosting.
+Read-only borrowed parameters (`&T`, called explicitly with `&arg`) are now
+implemented across parser, typed IR, IR verifier, evaluator, native C (`const T *`),
+and WebAssembly. Borrowed parameters allow inspecting owned `Result`/`Option`
+wrappers without moving ownership, forwarding borrows (`&param`), borrowing
+across loop iterations, and borrowing owned temporaries (dropped by the caller
+after the call). Call-site aliasing checks reject moving or mutating a local
+while it is borrowed in the same call, and borrowed owned parameters cannot be
+moved, mutated, or returned.
+
+Remaining: mutable borrows (`&mut`), escaping/local references, general
+loop-carried moves, user-defined structs/enums and generic types, error-type
+conversion in `?`, general collections, recursive type definitions, closures,
+FFI, concurrency and self-hosting.

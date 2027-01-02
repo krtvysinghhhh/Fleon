@@ -10,7 +10,13 @@ copies, comparison, and printing are compile-time errors. Mutable owners may
 be reassigned from fresh values. Passing one to an owned user-function
 parameter or constructor payload moves it, and returning one transfers
 ownership; the source becomes moved and any later use is a compile-time
-error.
+error. Read-only borrowed parameters (`param: &T`, called with `&arg`) lend
+access without transferring ownership and are lowered to `const T *` in C.
+Borrowed owned parameters cannot be moved, mutated, copied, or returned, and
+the callee never destroys them. Temporaries borrowed at a call site (`&expr`)
+are destroyed by the caller immediately after the call returns. Simultaneous
+read-only borrows of the same local are allowed, while moving or mutating a
+local in the same call where it is borrowed is rejected at compile time.
 
 `bufferLen` and `bufferGet` borrow without changing ownership. `bufferPush`
 requires a mutable wrapper binding and mutates through a compiler-recognized
@@ -55,9 +61,9 @@ valid empty state that is still destroyed safely.
 
 This is not yet a complete language-wide memory-safety claim. `Buffer` remains
 the only exposed owning heap type. Patterns are limited to linear single-payload
-structural nesting. Borrowed parameters, user-defined structs and enums,
-general collections, references, recursive type definitions, closures, and FFI
-are outside this verified boundary. Break and continue
+structural nesting. Mutable borrows (`&mut`), escaping or local references,
+user-defined structs and enums, general collections, recursive type
+definitions, closures, and FFI are outside this verified boundary. Break and continue
 destroy owners declared inside the exited loop. Loop-local moves are supported;
 moving a value declared outside the innermost loop is rejected. Argument moves
 are checked in evaluation order, and temporary owners used by read-only
