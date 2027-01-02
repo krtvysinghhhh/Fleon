@@ -1,11 +1,11 @@
 # Memory safety boundary
 
 Fleon's enforced ownership boundary covers structural `Result<T, E>`,
-`Option<T>`, and user-defined `struct` values over `Int`, `Bool`, `Text`, and
-`Buffer`, including nested wrappers and structs. `Int`, `Bool`, immutable
-literal `Text`, and structural/struct values that contain no `Buffer` are
+`Option<T>`, and user-defined `struct` and enum values over `Int`, `Bool`,
+`Text`, and `Buffer`, including nested wrappers and aggregates. `Int`, `Bool`,
+immutable literal `Text`, and structural/struct/enum values that contain no `Buffer` are
 copyable. `Buffer` itself is never directly declarable; it appears only inside
-a `Result` or `Option` wrapper. Any structural or struct value that transitively
+a `Result` or `Option` wrapper. Any structural, struct, or enum value that transitively
 contains a `Buffer` is owned: direct copies, comparison, and printing are
 compile-time errors. Copying or partially moving an owned struct field is
 rejected, while reading copyable fields or borrowing owned fields (`&s.field`
@@ -31,11 +31,11 @@ requires a mutable wrapper binding and mutates through a compiler-recognized
 exclusive access. These operations accept `Result<Buffer, Int>` and
 `Option<Buffer>`. `valueOr` and `errorOr` only copy payloads that contain no
 owned resources; copying an owned payload out of its wrapper is rejected.
-User-defined references and overlapping aliases are not exposed.
+General references and disjoint-field borrow tracking are not supported.
 
 Every owning local starts in an empty state. Generated cleanup recursively
-destroys live buffers through the active tag of each nested `Result` or
-`Option` on lexical scope exit, normal function exit, and early return. Moving
+destroys live buffers through the active tag of each nested `Result`, `Option`,
+or enum on lexical scope exit, normal function exit, and early return. Moving
 a local into a return value or constructor payload clears the source before
 other locals are destroyed. Destruction clears the representation, making
 compiler-inserted outer cleanup safe after an earlier inner cleanup. Each

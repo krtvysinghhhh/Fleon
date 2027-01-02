@@ -1,0 +1,18 @@
+enum Message {
+    Quit,
+    Number(Int),
+    Flag(Bool),
+}
+
+fn describe(message: Message) -> Int {
+    return match message {
+        Message.Quit => 0,
+        Message.Number(value) => value,
+        Message.Flag(true) => 1,
+        Message.Flag(false) => -1,
+    }
+}
+
+fn main() {
+    print(describe(Message.Number(42)))
+}

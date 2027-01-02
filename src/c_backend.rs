@@ -176,7 +176,7 @@ fn emit_zero_init(types: &Types, ty: Type) -> String {
         TypeKind::Int | TypeKind::Bool => "0".into(),
         TypeKind::Text => "(Text){0, 0}".into(),
         TypeKind::Buffer => "empty_buffer()".into(),
-        TypeKind::Result(_, _) | TypeKind::Option(_) | TypeKind::Struct(_) => {
+        TypeKind::Result(_, _) | TypeKind::Option(_) | TypeKind::Struct(_) | TypeKind::Enum(_) => {
             format!("empty_{}()", ty.index())
         }
     }
@@ -231,6 +231,13 @@ fn topo_order(types: &Types) -> Vec<usize> {
             TypeKind::Struct(id) => {
                 for &(_, fty) in &types.struct_def(id).fields {
                     visit(types, fty.index(), visited, order);
+                }
+            }
+            TypeKind::Enum(id) => {
+                for variant in &types.enum_def(id).variants {
+                    for field in &variant.fields {
+                        visit(types, field.index(), visited, order);
+                    }
                 }
             }
             _ => {}
@@ -299,6 +306,60 @@ fn emit_type_support(program: &Program) -> String {
                     }
                     writeln!(out, "    *p = empty_{index}();").unwrap();
                     writeln!(out, "}}").unwrap();
+                }
+            }
+            TypeKind::Enum(enum_id) => {
+                let name = format!("F{index}");
+                let def = types.enum_def(enum_id);
+                writeln!(out, "typedef struct {name} {name};").unwrap();
+                write!(out, "struct {name} {{ unsigned char tag; union {{ ").unwrap();
+                for (tag, variant) in def.variants.iter().enumerate() {
+                    let field = variant
+                        .fields
+                        .first()
+                        .map(|ty| c_type(*ty))
+                        .unwrap_or_else(|| "unsigned char".into());
+                    write!(out, "{field} v{tag}; ").unwrap();
+                }
+                writeln!(out, "}} u; }};").unwrap();
+                emit_layout_asserts(&mut out, types, t, index);
+                for (tag, variant) in def.variants.iter().enumerate() {
+                    let field_ty = variant.fields.first().copied();
+                    let params = field_ty
+                        .map(|ty| format!("{} a", c_type(ty)))
+                        .unwrap_or_else(|| "void".into());
+                    let payload = field_ty
+                        .map(|_| format!(" r.u.v{tag} = a;"))
+                        .unwrap_or_default();
+                    writeln!(
+                        out,
+                        "static {name} make_{index}_{tag}({params}) {{ {name} r = {{0}}; r.tag = {tag};{payload} return r; }}"
+                    )
+                    .unwrap();
+                }
+                writeln!(
+                    out,
+                    "static {name} empty_{index}(void) {{ {name} r = {{0}}; r.tag = 255; return r; }}"
+                )
+                .unwrap();
+                if types.owns_resources(t) {
+                    writeln!(
+                        out,
+                        "static {name} take_{index}({name} *p) {{ {name} r = *p; *p = empty_{index}(); return r; }}"
+                    )
+                    .unwrap();
+                    writeln!(out, "static void drop_{index}({name} *p) {{").unwrap();
+                    for (tag, variant) in def.variants.iter().enumerate() {
+                        if let Some(&field_ty) = variant.fields.first()
+                            && types.owns_resources(field_ty)
+                        {
+                            writeln!(out, "    if (p->tag == {tag}) {{").unwrap();
+                            emit_drop_field(&mut out, types, field_ty, &format!("p->u.v{tag}"));
+                            writeln!(out, "    }}").unwrap();
+                        }
+                    }
+                    writeln!(out, "    *p = empty_{index}();").unwrap();
+                    writeln!(out, "}}\n").unwrap();
                 }
             }
             TypeKind::Result(value, error) => {
@@ -680,6 +741,15 @@ impl Lower<'_> {
                     &format!("make_{}({})", e.ty.index(), lowered.join(",")),
                 )
             }
+            EnumLit(tag, payload) => {
+                let arg = if let Some(payload) = payload {
+                    let value = self.expr(payload);
+                    self.consume_owned(payload.ty, &value)
+                } else {
+                    String::new()
+                };
+                self.temp(e.ty, &format!("make_{}_{}({arg})", e.ty.index(), tag))
+            }
             Field(base, idx) => {
                 if let Local(slot) = base.kind {
                     let place = if self.is_borrowed(slot) {
@@ -744,7 +814,10 @@ impl Lower<'_> {
                     "empty_buffer()".to_owned()
                 } else if matches!(
                     self.types.kind(e.ty),
-                    TypeKind::Result(_, _) | TypeKind::Option(_) | TypeKind::Struct(_)
+                    TypeKind::Result(_, _)
+                        | TypeKind::Option(_)
+                        | TypeKind::Struct(_)
+                        | TypeKind::Enum(_)
                 ) {
                     format!("empty_{}()", e.ty.index())
                 } else {
@@ -1096,6 +1169,21 @@ impl Lower<'_> {
                 )
             }
             Pattern::None => format!("(({path}).tag == 0)"),
+            Pattern::Variant(tag, payload) => {
+                let condition = if let Some(payload) = payload {
+                    let TypeKind::Enum(enum_id) = self.types.kind(ty) else {
+                        return "0".into();
+                    };
+                    let Some(field_ty) = self.types.enum_def(enum_id).variants[*tag].fields.first()
+                    else {
+                        return "0".into();
+                    };
+                    self.pattern_test(&format!("({path}).u.v{tag}"), *field_ty, payload)
+                } else {
+                    "1".into()
+                };
+                format!("(({path}).tag == {tag} && ({condition}))")
+            }
         }
     }
     fn pattern_bind(&mut self, path: &str, ty: Type, pattern: &Pattern) {
@@ -1104,7 +1192,8 @@ impl Lower<'_> {
             | Pattern::Int(_)
             | Pattern::Bool(_)
             | Pattern::Text(_)
-            | Pattern::None => {}
+            | Pattern::None
+            | Pattern::Variant(_, None) => {}
             Pattern::Bind(slot) => {
                 if ty == Type::BUFFER {
                     writeln!(self.c, "v{slot} = take_buffer_value(&({path}));").unwrap();
@@ -1127,6 +1216,14 @@ impl Lower<'_> {
             Pattern::Some(sub) => {
                 if let TypeKind::Option(value) = self.types.kind(ty) {
                     self.pattern_bind(&format!("({path}).u.some"), value, sub);
+                }
+            }
+            Pattern::Variant(tag, Some(sub)) => {
+                if let TypeKind::Enum(enum_id) = self.types.kind(ty)
+                    && let Some(&field_ty) =
+                        self.types.enum_def(enum_id).variants[*tag].fields.first()
+                {
+                    self.pattern_bind(&format!("({path}).u.v{tag}"), field_ty, sub);
                 }
             }
         }

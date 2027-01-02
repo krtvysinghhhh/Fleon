@@ -1,0 +1,21 @@
+enum Message {
+    Quit,
+    Number(Int),
+    Flag(Bool),
+}
+
+fn score(message: Message) -> Int {
+    return match message {
+        Message.Quit => 0,
+        Message.Number(value) => value,
+        Message.Flag(true) => 1,
+        Message.Flag(false) => -1,
+    }
+}
+
+fn main() {
+    print(score(Message.Quit))
+    print(score(Message.Number(42)))
+    print(score(Message.Flag(true)))
+    print(score(Message.Flag(false)))
+}

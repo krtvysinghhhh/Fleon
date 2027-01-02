@@ -180,6 +180,7 @@ fn main() {
             "match-control-ownership",
             "borrow_params",
             "borrow_mut_buffer",
+            "enum_owned",
             "struct_owned",
         ):
             source = ROOT / f"tests/language/{fixture}.fl"

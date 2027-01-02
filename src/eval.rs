@@ -17,6 +17,7 @@ enum Value<'a> {
     ResultErr(Box<Value<'a>>),
     OptionSome(Box<Value<'a>>),
     OptionNone,
+    Enum(usize, Option<Box<Value<'a>>>),
     Struct(Vec<Value<'a>>),
 }
 
@@ -101,6 +102,14 @@ fn bind_pattern<'a>(pattern: &Pattern, value: &Value<'a>, slots: &mut [Option<Va
             _ => false,
         },
         Pattern::None => matches!(value, Value::OptionNone),
+        Pattern::Variant(tag, payload) => match value {
+            Value::Enum(found, inner) if found == tag => match (payload, inner) {
+                (Some(pattern), Some(value)) => bind_pattern(pattern, value, slots),
+                (None, None) => true,
+                _ => false,
+            },
+            _ => false,
+        },
     }
 }
 
@@ -151,6 +160,14 @@ impl<'a> Eval<'a> {
                         .map(|v| v.expect("initialized field"))
                         .collect(),
                 )
+            }
+            ExprKind::EnumLit(tag, payload) => {
+                let value = if let Some(value) = payload {
+                    Some(Box::new(self.expr(value, slots, depth + 1)?))
+                } else {
+                    None
+                };
+                Value::Enum(*tag, value)
             }
             ExprKind::Field(base, idx) => match self.expr(base, slots, depth + 1)? {
                 Value::Struct(fields) => fields[*idx].clone(),

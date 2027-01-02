@@ -3,16 +3,20 @@
 ## Program structure
 
 A program contains one `fn main() { ... }` entry point. Top-level declarations
-may define functions and `struct` types in any order (for example
-`struct Point { x: Int, y: Int }` and
+may define functions, `struct` types, and enums in any order (for example
+`struct Point { x: Int, y: Int }`, `enum Message { Quit, Number(Int) }`, and
 `fn double(value: Int) -> Int { return value * 2 }`). Parameters may also be
 borrowed using `&T` or `&mut T`, called explicitly with `&expr` or
 `&mut expr`. Supported types are
-`Int`, `Bool`, `Text`, `Buffer`, user-defined `struct` types, and structural
-`Result<T, E>` and `Option<T>` types built recursively from them. Structs must
+`Int`, `Bool`, `Text`, `Buffer`, user-defined `struct` and enum types, and
+structural `Result<T, E>` and `Option<T>` types built recursively from them.
+Structs must
 declare at least one field (up to 64), may not be recursive (directly or
 through wrappers), and are constructed with `Name { field: expr, ... }` and
-accessed with `value.field`. `IntResult` remains a compatibility
+accessed with `value.field`. An enum has between 1 and 64 variants, each with
+zero or one positional payload, and is constructed with `Name.Variant` or
+`Name.Variant(value)`. Recursive enum definitions are rejected. `IntResult`
+remains a compatibility
 spelling for `Result<Int, Int>`. `Buffer` must be wrapped in `Result` or
 `Option` (directly or through nested wrappers); a bare `Buffer` annotation is
 rejected. Omitted annotations default to `Int`. Structural values cannot be
@@ -74,8 +78,10 @@ structures containing one.
 `match value { pattern => expression, ... }` evaluates the first arm whose
 pattern matches. Patterns are `_`, a binding name, integer, boolean, or text
 literals (including negative integer literals), `Ok(pattern)`, `Err(pattern)`,
-`Some(pattern)`, and `None`. Arms must be exhaustive, and an arm that can never
-match after earlier arms is rejected. An arm body is either an expression or a
+`Some(pattern)`, `None`, and qualified enum variants such as `Message.Quit` or
+`Message.Number(pattern)`. Arms must be exhaustive for booleans, results,
+options, and enums, and an arm that can never match after earlier arms is
+rejected. An arm body is either an expression or a
 `{ ... }` block with statements followed by a final expression; a block whose
 statements end in `return` is accepted when the result type is already known
 from an expected type or an earlier arm. `break` and `continue` cannot cross a
@@ -102,7 +108,7 @@ or `bufferPush` on an absent buffer returns its stored error code, or 1 for
 `None`.
 
 Owned structural values cannot be copied, printed, or compared. Ownership is
-inherited recursively: a `Result`, `Option`, or `struct` that contains a `Buffer`
+inherited recursively: a `Result`, `Option`, `struct`, or enum that contains a `Buffer`
 at any depth is owned. Reading a copyable field from a struct copies that field;
 owned struct fields cannot be copied or partially moved out, but may be
 inspected by read-only builtins or borrowed via `&s.field`. A mutable owning binding can be reassigned from a fresh value,
@@ -134,7 +140,7 @@ native code uses 64-bit pointers and WebAssembly uses 32-bit pointers. A
 sized to its largest variant. Layout computation rejects unsupported pointer
 widths, overflowing or excessive sizes, and nesting beyond the supported depth
 limit.
-Generated C includes static assertions for each structural type's size,
+Generated C includes static assertions for each structural and enum type's size,
 alignment, tag offset and size, and payload offset and size (and each struct's
 size, alignment, and field offsets), plus scalar size and alignment, on the
 selected target.
@@ -153,8 +159,8 @@ passing hosted job for the exact revision.
 
 ## Unsupported features
 
-User-defined generic types and enums, mutable borrows (`&mut`),
-local or returned references, recursive struct definitions, broader heap
-collections, error-type conversion in `?`, user-facing unsafe code, concurrency,
-and implicit conversions are not supported. The language remains experimental
-through the 0.x series.
+User-defined generic types, enum variants with multiple payload fields,
+recursive enum or struct definitions, local or returned references, broader
+heap collections, error-type conversion in `?`, user-facing unsafe code,
+concurrency, and implicit conversions are not supported. The language remains
+experimental through the 0.x series.

@@ -15,12 +15,25 @@ pub(crate) enum TypeKind {
     Result(Type, Type),
     Option(Type),
     Struct(usize),
+    Enum(usize),
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct StructDef {
     pub name: String,
     pub fields: Vec<(String, Type)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EnumVariant {
+    pub name: String,
+    pub fields: Vec<Type>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EnumDef {
+    pub name: String,
+    pub variants: Vec<EnumVariant>,
 }
 
 /// Compiler limit on structural type nesting. The parser reports a diagnostic
@@ -107,6 +120,8 @@ pub(crate) struct Types {
     ids: HashMap<TypeKind, Type>,
     structs: Vec<StructDef>,
     struct_names: HashMap<String, Type>,
+    enums: Vec<EnumDef>,
+    enum_names: HashMap<String, Type>,
 }
 
 impl Default for Types {
@@ -116,6 +131,8 @@ impl Default for Types {
             ids: HashMap::new(),
             structs: Vec::new(),
             struct_names: HashMap::new(),
+            enums: Vec::new(),
+            enum_names: HashMap::new(),
         };
         for kind in [
             TypeKind::Int,
@@ -161,6 +178,34 @@ impl Types {
         self.struct_names.get(name).copied()
     }
 
+    pub fn named_type(&self, name: &str) -> Option<Type> {
+        self.struct_by_name(name)
+            .or_else(|| self.enum_names.get(name).copied())
+    }
+
+    pub fn declare_enum(&mut self, name: String) -> (usize, Type) {
+        let enum_id = self.enums.len();
+        self.enums.push(EnumDef {
+            name: name.clone(),
+            variants: Vec::new(),
+        });
+        let ty = self.intern(TypeKind::Enum(enum_id));
+        self.enum_names.insert(name, ty);
+        (enum_id, ty)
+    }
+
+    pub fn set_enum_variants(&mut self, enum_id: usize, variants: Vec<EnumVariant>) {
+        self.enums[enum_id].variants = variants;
+    }
+
+    pub fn enum_by_name(&self, name: &str) -> Option<Type> {
+        self.enum_names.get(name).copied()
+    }
+
+    pub fn enum_def(&self, enum_id: usize) -> &EnumDef {
+        &self.enums[enum_id]
+    }
+
     pub fn struct_def(&self, struct_id: usize) -> &StructDef {
         &self.structs[struct_id]
     }
@@ -172,18 +217,30 @@ impl Types {
     pub fn check_struct_cycles(&self) -> Result<(), String> {
         // 0 = unvisited, 1 = visiting, 2 = done
         let mut state = vec![0u8; self.structs.len()];
-        fn visit_type(types: &Types, ty: Type, state: &mut [u8]) -> Result<(), String> {
+        let mut enum_state = vec![0u8; self.enums.len()];
+        fn visit_type(
+            types: &Types,
+            ty: Type,
+            state: &mut [u8],
+            enum_state: &mut [u8],
+        ) -> Result<(), String> {
             match types.kinds[ty.0] {
                 TypeKind::Result(v, e) => {
-                    visit_type(types, v, state)?;
-                    visit_type(types, e, state)
+                    visit_type(types, v, state, enum_state)?;
+                    visit_type(types, e, state, enum_state)
                 }
-                TypeKind::Option(v) => visit_type(types, v, state),
-                TypeKind::Struct(id) => visit_struct(types, id, state),
+                TypeKind::Option(v) => visit_type(types, v, state, enum_state),
+                TypeKind::Struct(id) => visit_struct(types, id, state, enum_state),
+                TypeKind::Enum(id) => visit_enum(types, id, state, enum_state),
                 _ => Ok(()),
             }
         }
-        fn visit_struct(types: &Types, id: usize, state: &mut [u8]) -> Result<(), String> {
+        fn visit_struct(
+            types: &Types,
+            id: usize,
+            state: &mut [u8],
+            enum_state: &mut [u8],
+        ) -> Result<(), String> {
             match state[id] {
                 1 => {
                     return Err(format!(
@@ -196,13 +253,41 @@ impl Types {
             }
             state[id] = 1;
             for &(_, field_ty) in &types.structs[id].fields {
-                visit_type(types, field_ty, state)?;
+                visit_type(types, field_ty, state, enum_state)?;
             }
             state[id] = 2;
             Ok(())
         }
+        fn visit_enum(
+            types: &Types,
+            id: usize,
+            state: &mut [u8],
+            enum_state: &mut [u8],
+        ) -> Result<(), String> {
+            match enum_state[id] {
+                1 => {
+                    return Err(format!(
+                        "recursive enum type `{}` is not supported",
+                        types.enums[id].name
+                    ));
+                }
+                2 => return Ok(()),
+                _ => {}
+            }
+            enum_state[id] = 1;
+            for variant in &types.enums[id].variants {
+                for &field_ty in &variant.fields {
+                    visit_type(types, field_ty, state, enum_state)?;
+                }
+            }
+            enum_state[id] = 2;
+            Ok(())
+        }
         for id in 0..self.structs.len() {
-            visit_struct(self, id, &mut state)?;
+            visit_struct(self, id, &mut state, &mut enum_state)?;
+        }
+        for id in 0..self.enums.len() {
+            visit_enum(self, id, &mut state, &mut enum_state)?;
         }
         Ok(())
     }
@@ -253,6 +338,7 @@ impl Types {
             }
             TypeKind::Option(value) => format!("Option<{}>", self.label(value)),
             TypeKind::Struct(id) => self.structs[id].name.clone(),
+            TypeKind::Enum(id) => self.enums[id].name.clone(),
         }
     }
 
@@ -269,6 +355,11 @@ impl Types {
                 .fields
                 .iter()
                 .any(|&(_, fty)| self.owns_resources(fty)),
+            TypeKind::Enum(id) => self.enums[id]
+                .variants
+                .iter()
+                .flat_map(|variant| &variant.fields)
+                .any(|&fty| self.owns_resources(fty)),
             _ => false,
         }
     }
@@ -370,6 +461,23 @@ impl Types {
                     return Err(LayoutError::TooLarge);
                 }
                 Ok(Layout::scalar(size, align))
+            }
+            TypeKind::Enum(id) => {
+                let mut variants = Vec::with_capacity(self.enums[id].variants.len());
+                for variant in &self.enums[id].variants {
+                    let mut offset = 0usize;
+                    let mut align = 1usize;
+                    for &field_ty in &variant.fields {
+                        let field = self.layout_at(field_ty, pointer_width, max_size, depth + 1)?;
+                        offset = round_up(offset, field.align)?;
+                        offset = offset
+                            .checked_add(field.size)
+                            .ok_or(LayoutError::SizeOverflow)?;
+                        align = align.max(field.align);
+                    }
+                    variants.push(Layout::scalar(round_up(offset.max(1), align)?, align));
+                }
+                self.sum_layout(&variants, max_size)
             }
         }
     }

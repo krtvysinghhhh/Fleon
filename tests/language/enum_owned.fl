@@ -1,0 +1,16 @@
+enum MaybeBuffer { Empty, Present(Result<Buffer, Int>) }
+
+fn make() -> MaybeBuffer {
+    var buffer = bufferNew(2)
+    let pushed = bufferPush(buffer, 7)
+    return MaybeBuffer.Present(buffer)
+}
+
+fn main() {
+    let value = make()
+    print(match value {
+        MaybeBuffer.Present(Ok(buffer)) => bufferLen(Some(buffer)),
+        MaybeBuffer.Present(Err(_)) => -1,
+        MaybeBuffer.Empty => 0,
+    })
+}

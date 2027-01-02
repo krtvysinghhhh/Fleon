@@ -74,7 +74,7 @@ impl Cursor<'_> {
             }
             name => self
                 .types
-                .struct_by_name(name)
+                .named_type(name)
                 .ok_or_else(|| error(at, "unknown type")),
         }
     }
@@ -152,6 +152,7 @@ pub enum Pattern {
     Err(Box<Pattern>),
     Some(Box<Pattern>),
     None,
+    Variant(usize, Option<Box<Pattern>>),
 }
 #[derive(Debug)]
 pub enum ExprKind {
@@ -162,6 +163,7 @@ pub enum ExprKind {
     MoveLocal(usize),
     Borrow(BorrowKind, Box<Expr>),
     StructLit(Vec<(usize, Expr)>),
+    EnumLit(usize, Option<Box<Expr>>),
     Field(Box<Expr>, usize),
     ResultOk(Box<Expr>),
     ResultErr(Box<Expr>),
@@ -340,6 +342,43 @@ impl Body<'_> {
         }
         Ok((struct_ty, ExprKind::StructLit(inits)))
     }
+    fn enum_literal(&mut self, name: &str, at: usize) -> Result<(Type, ExprKind)> {
+        let enum_ty = self
+            .c
+            .types
+            .enum_by_name(name)
+            .ok_or_else(|| error(at, &format!("unknown enum `{name}`")))?;
+        let TypeKind::Enum(enum_id) = self.c.types.kind(enum_ty) else {
+            unreachable!("enum type kind");
+        };
+        self.c.need(Kind::Dot)?;
+        let variant_name = self.c.name()?;
+        let variant = self
+            .c
+            .types
+            .enum_def(enum_id)
+            .variants
+            .iter()
+            .position(|variant| variant.name == variant_name)
+            .ok_or_else(|| error(at, &format!("unknown variant `{name}.{variant_name}`")))?;
+        let field_types = self.c.types.enum_def(enum_id).variants[variant]
+            .fields
+            .clone();
+        let payload = if let Some(&field_ty) = field_types.first() {
+            self.c.need(Kind::LParen)?;
+            let mut field = self.expr_expected(0, Some(field_ty))?;
+            self.check(&field, field_ty, "enum payload")?;
+            self.c.need(Kind::RParen)?;
+            self.move_local_if_owned(&mut field, field_ty)?;
+            Some(Box::new(field))
+        } else {
+            if self.c.kind() == &Kind::LParen {
+                return Err(self.c.err("payload-free enum variant takes no arguments"));
+            }
+            None
+        };
+        Ok((enum_ty, ExprKind::EnumLit(variant, payload)))
+    }
     fn check_pattern_ty(&self, found: Type, want: Type, at: usize, what: &str) -> Result<()> {
         if found == want {
             Ok(())
@@ -362,6 +401,46 @@ impl Body<'_> {
             Kind::Name(n) if n == "_" => {
                 self.c.i += 1;
                 Ok(Pattern::Wild)
+            }
+            Kind::Name(n)
+                if self.c.types.enum_by_name(&n).is_some()
+                    && self
+                        .c
+                        .tokens
+                        .get(self.c.i + 1)
+                        .is_some_and(|token| token.kind == Kind::Dot) =>
+            {
+                let enum_ty = self.c.types.enum_by_name(&n).unwrap();
+                self.check_pattern_ty(ty, enum_ty, at, "enum")?;
+                let TypeKind::Enum(enum_id) = self.c.types.kind(enum_ty) else {
+                    unreachable!("enum type kind");
+                };
+                self.c.name()?;
+                self.c.need(Kind::Dot)?;
+                let variant_name = self.c.name()?;
+                let variant = self
+                    .c
+                    .types
+                    .enum_def(enum_id)
+                    .variants
+                    .iter()
+                    .position(|variant| variant.name == variant_name)
+                    .ok_or_else(|| error(at, &format!("unknown variant `{n}.{variant_name}`")))?;
+                let field_types = self.c.types.enum_def(enum_id).variants[variant]
+                    .fields
+                    .clone();
+                let payload = if let Some(&field_ty) = field_types.first() {
+                    self.c.need(Kind::LParen)?;
+                    let sub = self.pattern(field_ty, &mut 0usize)?;
+                    self.c.need(Kind::RParen)?;
+                    Some(Box::new(sub))
+                } else {
+                    if self.c.kind() == &Kind::LParen {
+                        return Err(self.c.err("payload-free enum pattern takes no arguments"));
+                    }
+                    None
+                };
+                Ok(Pattern::Variant(variant, payload))
             }
             Kind::Name(n) if matches!(n.as_str(), "Ok" | "Err" | "Some" | "None") => {
                 self.c.i += 1;
@@ -1046,6 +1125,11 @@ impl Body<'_> {
             Kind::Match => self.match_expression(at, expected)?,
             Kind::Name(n) if self.c.eat(&Kind::LParen) => self.call(&n, at, expected)?,
             Kind::Name(n)
+                if self.c.types.enum_by_name(&n).is_some() && self.c.kind() == &Kind::Dot =>
+            {
+                self.enum_literal(&n, at)?
+            }
+            Kind::Name(n)
                 if self.c.types.struct_by_name(&n).is_some() && self.c.kind() == &Kind::LBrace =>
             {
                 self.struct_literal(&n, at)?
@@ -1451,6 +1535,7 @@ pub fn parse(source: &str) -> Result<Program> {
         types: &mut types,
     };
     let mut struct_decls = Vec::new();
+    let mut enum_decls = Vec::new();
     let mut fn_starts = Vec::new();
     while !matches!(c.kind(), Kind::End) {
         if c.eat(&Kind::Struct) {
@@ -1469,7 +1554,7 @@ pub fn parse(source: &str) -> Result<Program> {
                     | "Err"
                     | "Some"
                     | "None"
-            ) || c.types.struct_by_name(&name).is_some()
+            ) || c.types.named_type(&name).is_some()
             {
                 return Err(error(decl_at, "duplicate or reserved struct name"));
             }
@@ -1477,6 +1562,30 @@ pub fn parse(source: &str) -> Result<Program> {
             let body_start = c.i;
             skip_braced(&mut c)?;
             struct_decls.push((struct_id, struct_ty, decl_at, body_start));
+        } else if c.eat(&Kind::Enum) {
+            let decl_at = c.tokens[c.i].at;
+            let name = c.name()?;
+            if matches!(
+                name.as_str(),
+                "Int"
+                    | "Bool"
+                    | "Text"
+                    | "Buffer"
+                    | "IntResult"
+                    | "Result"
+                    | "Option"
+                    | "Ok"
+                    | "Err"
+                    | "Some"
+                    | "None"
+            ) || c.types.named_type(&name).is_some()
+            {
+                return Err(error(decl_at, "duplicate or reserved enum name"));
+            }
+            let (enum_id, enum_ty) = c.types.declare_enum(name);
+            let body_start = c.i;
+            skip_braced(&mut c)?;
+            enum_decls.push((enum_id, enum_ty, decl_at, body_start));
         } else if c.eat(&Kind::Fn) {
             fn_starts.push(c.i);
             // Advance to opening brace of function body and skip it.
@@ -1485,7 +1594,7 @@ pub fn parse(source: &str) -> Result<Program> {
             }
             skip_braced(&mut c)?;
         } else {
-            return Err(c.err("expected `fn` or `struct`"));
+            return Err(c.err("expected `fn`, `struct`, or `enum`"));
         }
     }
 
@@ -1527,12 +1636,67 @@ pub fn parse(source: &str) -> Result<Program> {
         c.types.set_struct_fields(struct_id, fields);
     }
 
+    for &(enum_id, _, decl_at, body_start) in &enum_decls {
+        c.i = body_start;
+        c.need(Kind::LBrace)?;
+        let mut variants = Vec::new();
+        while !c.eat(&Kind::RBrace) {
+            if c.kind() == &Kind::End {
+                return Err(c.err("expected `}`"));
+            }
+            let variant_at = c.tokens[c.i].at;
+            let name = c.name()?;
+            if variants
+                .iter()
+                .any(|variant: &crate::types::EnumVariant| variant.name == name)
+            {
+                return Err(error(variant_at, "duplicate enum variant"));
+            }
+            let mut fields = Vec::new();
+            if c.eat(&Kind::LParen) {
+                if c.kind() == &Kind::RParen {
+                    return Err(c.err("enum variant payload must contain one type"));
+                }
+                let field_ty = c.type_at_depth(0)?;
+                if !field_ty.materializable() {
+                    return Err(
+                        c.err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>")
+                    );
+                }
+                fields.push(field_ty);
+                if c.eat(&Kind::Comma) {
+                    return Err(c.err("enum variants support at most one payload"));
+                }
+                c.need(Kind::RParen)?;
+            }
+            variants.push(crate::types::EnumVariant { name, fields });
+            if variants.len() > 64 {
+                return Err(c.err("enum exceeds maximum of 64 variants"));
+            }
+            if c.eat(&Kind::Comma) {
+                continue;
+            }
+            if c.kind() != &Kind::RBrace {
+                return Err(c.err("expected `,` or `}` after enum variant"));
+            }
+        }
+        if variants.is_empty() {
+            return Err(error(decl_at, "enum must declare at least one variant"));
+        }
+        c.types.set_enum_variants(enum_id, variants);
+    }
+
     c.types
         .check_struct_cycles()
         .map_err(|msg| error(0, &msg))?;
     for &(_, struct_ty, decl_at, _) in &struct_decls {
         c.types
             .validate_layout(struct_ty)
+            .map_err(|e| error(decl_at, &e.to_string()))?;
+    }
+    for &(_, enum_ty, decl_at, _) in &enum_decls {
+        c.types
+            .validate_layout(enum_ty)
             .map_err(|e| error(decl_at, &e.to_string()))?;
     }
 
@@ -1573,7 +1737,7 @@ pub fn parse(source: &str) -> Result<Program> {
                 | "bufferLen"
                 | "bufferGet"
         ) || funcs.contains_key(&name)
-            || c.types.struct_by_name(&name).is_some()
+            || c.types.named_type(&name).is_some()
         {
             return Err(error(decl_at, "duplicate function or reserved function"));
         }
@@ -1701,7 +1865,13 @@ fn collect_bindings(pattern: &Pattern, slots: &mut Vec<usize>) {
     match pattern {
         Pattern::Bind(slot) => slots.push(*slot),
         Pattern::Ok(sub) | Pattern::Err(sub) | Pattern::Some(sub) => collect_bindings(sub, slots),
-        Pattern::Wild | Pattern::Int(_) | Pattern::Bool(_) | Pattern::Text(_) | Pattern::None => {}
+        Pattern::Variant(_, Some(sub)) => collect_bindings(sub, slots),
+        Pattern::Wild
+        | Pattern::Int(_)
+        | Pattern::Bool(_)
+        | Pattern::Text(_)
+        | Pattern::None
+        | Pattern::Variant(_, None) => {}
     }
 }
 
@@ -1751,6 +1921,31 @@ fn pattern_covered(rows: &[&Pattern], ty: Type, types: &Types) -> bool {
                 })
                 .collect();
             has_none && pattern_covered(&some, value, types)
+        }
+        TypeKind::Enum(enum_id) => {
+            types
+                .enum_def(enum_id)
+                .variants
+                .iter()
+                .enumerate()
+                .all(|(tag, variant)| {
+                    let specialized: Vec<&Pattern> = rows
+                        .iter()
+                        .filter_map(|pattern| match pattern {
+                            Pattern::Variant(candidate, payload) if *candidate == tag => {
+                                payload.as_deref()
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if variant.fields.is_empty() {
+                        rows.iter().any(|pattern| {
+                        matches!(pattern, Pattern::Variant(candidate, None) if *candidate == tag)
+                    })
+                    } else {
+                        pattern_covered(&specialized, variant.fields[0], types)
+                    }
+                })
         }
     }
 }
@@ -1802,6 +1997,30 @@ fn pattern_useful(rows: &[&Pattern], q: &Pattern, ty: Type, types: &Types) -> bo
                 })
                 .collect();
             pattern_useful(&specialized, sub, value, types)
+        }
+        Pattern::Variant(tag, payload) => {
+            let TypeKind::Enum(enum_id) = types.kind(ty) else {
+                return true;
+            };
+            let Some(variant) = types.enum_def(enum_id).variants.get(*tag) else {
+                return true;
+            };
+            if variant.fields.is_empty() {
+                return !rows.iter().any(
+                    |row| matches!(row, Pattern::Variant(candidate, None) if candidate == tag),
+                );
+            }
+            let Some(sub) = payload else {
+                return true;
+            };
+            let specialized: Vec<&Pattern> = rows
+                .iter()
+                .filter_map(|row| match row {
+                    Pattern::Variant(candidate, Some(inner)) if candidate == tag => Some(&**inner),
+                    _ => None,
+                })
+                .collect();
+            pattern_useful(&specialized, sub, variant.fields[0], types)
         }
     }
 }
@@ -2040,6 +2259,25 @@ impl Verify<'_> {
                     self.expect(init, def.fields[*idx].1, "struct field")?;
                 }
             }
+            ExprKind::EnumLit(tag, payload) => {
+                let TypeKind::Enum(enum_id) = types.kind(e.ty) else {
+                    return Err(error(
+                        e.at,
+                        "IR verifier: enum constructor without enum type",
+                    ));
+                };
+                let Some(variant) = types.enum_def(enum_id).variants.get(*tag) else {
+                    return Err(error(e.at, "IR verifier: enum variant index out of bounds"));
+                };
+                match (variant.fields.first(), payload) {
+                    (Some(want), Some(value)) => {
+                        self.expr(value)?;
+                        self.expect(value, *want, "enum payload")?;
+                    }
+                    (None, None) => {}
+                    _ => return Err(error(e.at, "IR verifier: enum payload mismatch")),
+                }
+            }
             ExprKind::Field(base, idx) => {
                 self.expr(base)?;
                 let TypeKind::Struct(struct_id) = types.kind(base.ty) else {
@@ -2251,6 +2489,19 @@ impl Verify<'_> {
                     return Err(error(at, "IR verifier: None pattern type mismatch"));
                 }
                 Ok(())
+            }
+            Pattern::Variant(tag, payload) => {
+                let TypeKind::Enum(enum_id) = types.kind(ty) else {
+                    return Err(error(at, "IR verifier: enum pattern on non-enum value"));
+                };
+                let Some(variant) = types.enum_def(enum_id).variants.get(*tag) else {
+                    return Err(error(at, "IR verifier: enum pattern index out of bounds"));
+                };
+                match (variant.fields.first(), payload) {
+                    (Some(want), Some(sub)) => self.pattern(sub, *want, at),
+                    (None, None) => Ok(()),
+                    _ => Err(error(at, "IR verifier: enum pattern payload mismatch")),
+                }
             }
         }
     }

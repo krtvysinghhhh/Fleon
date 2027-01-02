@@ -1,29 +1,25 @@
 # Compiler checkpoint
 
-## Latest verified local change
+## Latest local checkpoint
 
-Native `Buffer` capacity growth now calls the tracked allocator resize instead
-of holding old and new buffers at once. A failed resize leaves the old pointer,
-length, capacity, and contents intact. WebAssembly uses tracked
-allocate-copy-free growth. `tests/test_memory_backends.py` passes 8/8, including
-allocation-failure coverage for both backends. The full local gate passes strict
-fmt/Clippy, 55 Rust unit tests and compiler/debug/runtime integrations,
-generated checks, 500 deterministic mutations, tooling and release/package
-suites, and 57/57 language fixtures on evaluator, native, and WebAssembly.
-`verify-build` produced byte-identical native outputs for the buffer workload.
+Native buffer growth uses tracked allocator resize, preserving the existing
+buffer on failure. WebAssembly retains tracked allocate-copy-free growth.
+Mutable borrowed parameters (`&mut T`) require a mutable local binding, can be
+forwarded, and allow the callee to mutate a buffer through `bufferPush`.
+Non-recursive user-defined enums now support unit or single-payload variants,
+qualified construction, exhaustive `match`, checked target layouts, recursive
+ownership, and cleanup across evaluator/native/WebAssembly.
 
-Mutable borrowed parameters (`&mut T`) now parse and type-check, require
-mutable local bindings, forward across user-function calls, and let a callee
-mutate an owned buffer through `bufferPush`. Shared borrow behavior remains
-intact. New fixtures cover forwarding, mutation, immutable-binding rejection,
-overlapping aliases, mutable temporaries and use of `&mut` with read-only
-parameters. The feature passes 57/57 language fixtures on evaluator/native/
-WebAssembly and 8/8 memory tests, including ASan/UBSan. After routing the
-buffer benchmark through a user-defined mutable borrow, a 15-run macOS arm64
-series measured Fleon/Rust `-O2` at 7.697/7.181 ms (`buffer_accum`),
-9.492/14.937 ms (`struct_grid`), and 37.201/26.655 ms (`numeric_collatz`, with
-high Fleon variance). Next: user-defined enums as tagged unions with exhaustive
-matching and recursive cleanup.
+The complete local gate passes strict fmt/Clippy, 55 Rust unit tests plus
+compiler/debug/runtime integrations, 62/62 language fixtures on evaluator,
+native, and WebAssembly, 8/8 memory tests including ASan/UBSan, generated
+checks, 500 deterministic mutations, tool/package/release suites, and
+byte-identical native rebuilds. Hosted verification for the enum change is
+pending. The 15-run macOS arm64 benchmark series using user-defined mutable
+borrows measured Fleon/Rust `-O2` at 7.697/7.181 ms (`buffer_accum`, peak RSS
+18,160/19,360 KiB), 9.492/14.937 ms (`struct_grid`), and 37.201/26.655 ms
+(`numeric_collatz`, with high Fleon variance). Broader performance wins remain
+unproven. Next: generic user-defined types and broader enum payload shapes.
 
 The typed IR now has a structural verifier that re-checks types, locals, calls,
 patterns, propagation and drop operations after parsing and optimization, and
@@ -61,7 +57,6 @@ evaluation, cycle rejection, per-target size/alignment/field-offset static
 assertions, recursive ownership inheritance and cleanup, and field borrowing
 (`&s.field`).
 
-Remaining: mutable borrows (`&mut`), escaping/local references, general
-loop-carried moves, user-defined enums and generic types, error-type
-conversion in `?`, general collections, recursive type definitions, closures,
-FFI, concurrency and self-hosting.
+Remaining: escaping/local references, general loop-carried moves, generic
+types, error-type conversion in `?`, general collections, recursive type
+definitions, closures, FFI, concurrency and self-hosting.

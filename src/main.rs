@@ -11,6 +11,7 @@ use types::Type;
 enum Kind {
     Fn,
     Struct,
+    Enum,
     Main,
     Return,
     Print,
@@ -208,6 +209,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 match &source[at..i] {
                     "fn" => Kind::Fn,
                     "struct" => Kind::Struct,
+                    "enum" => Kind::Enum,
                     "main" => Kind::Main,
                     "print" => Kind::Print,
                     "let" => Kind::Let,

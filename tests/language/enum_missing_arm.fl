@@ -1,0 +1,5 @@
+enum State { Ready, Count(Int) }
+fn value(state: State) -> Int {
+    return match state { State.Ready => 0 }
+}
+fn main() {}

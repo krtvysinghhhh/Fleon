@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added non-recursive user-defined enums with zero or one typed payload per
+  variant, qualified constructors, exhaustive and unreachable-checked matching,
+  checked target layouts, recursive ownership, and native/WebAssembly cleanup.
+  Added evaluator/native/WebAssembly fixtures for payloads, boolean exhaustivity,
+  owned payload moves, recursive-type diagnostics, and invalid arity.
 - Added exclusive mutable borrowed parameters (`&mut T`, called with
   `&mut value`) for mutable local bindings. They lower to `T *` in C, support
   forwarding through user functions and mutation of owned buffers through

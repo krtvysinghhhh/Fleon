@@ -1,0 +1,2 @@
+enum Pair { Values(Int, Int) }
+fn main() {}
