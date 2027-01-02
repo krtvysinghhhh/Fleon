@@ -37,6 +37,9 @@ enum Kind {
     Let,
     If,
     Else,
+    Match,
+    FatArrow,
+    Question,
     Bool(bool),
     Name(String),
     Text(String),
@@ -128,9 +131,16 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 if i < bytes.len() && bytes[i] == b'=' {
                     i += 1;
                     Kind::EqualEqual
+                } else if i < bytes.len() && bytes[i] == b'>' {
+                    i += 1;
+                    Kind::FatArrow
                 } else {
                     Kind::Equal
                 }
+            }
+            b'?' => {
+                i += 1;
+                Kind::Question
             }
             b'!' => {
                 i += 1;
@@ -191,6 +201,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                     "return" => Kind::Return,
                     "if" => Kind::If,
                     "else" => Kind::Else,
+                    "match" => Kind::Match,
                     "true" => Kind::Bool(true),
                     "false" => Kind::Bool(false),
                     word => Kind::Name(word.into()),
@@ -235,7 +246,7 @@ fn source_program(
     let mapped = modules::mapped(input)?;
     let mut program = ir::parse(&mapped.source).map_err(|e| mapped.diagnostic(e))?;
     if optimize {
-        ir::optimize(&mut program);
+        ir::optimize(&mut program).map_err(|e| mapped.diagnostic(e))?;
     }
     Ok((mapped, program))
 }

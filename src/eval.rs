@@ -1,6 +1,6 @@
 use super::{
     Kind, Output, error,
-    ir::{Expr, ExprKind, Function, Program, Stmt},
+    ir::{Expr, ExprKind, Function, Pattern, Program, Stmt},
 };
 use std::collections::HashMap;
 use std::{cell::RefCell, rc::Rc};
@@ -61,11 +61,46 @@ fn inactive_error(value: &Value<'_>) -> i64 {
     }
 }
 
-enum Flow<'a> {
+#[derive(Debug)]
+enum Flow {
     Next,
     Break,
     Continue,
+}
+
+/// Expression evaluation can fail with a diagnostic or propagate an early
+/// return from `?`.
+enum Abort<'a> {
+    Error(String),
     Return(Value<'a>),
+}
+
+type EvalResult<'a, T> = std::result::Result<T, Abort<'a>>;
+
+fn bind_pattern<'a>(pattern: &Pattern, value: &Value<'a>, slots: &mut [Option<Value<'a>>]) -> bool {
+    match pattern {
+        Pattern::Wild => true,
+        Pattern::Bind(slot) => {
+            slots[*slot] = Some(value.clone());
+            true
+        }
+        Pattern::Int(n) => matches!(value, Value::Int(x) if x == n),
+        Pattern::Bool(b) => matches!(value, Value::Bool(x) if x == b),
+        Pattern::Text(s) => matches!(value, Value::Text(x) if x == s),
+        Pattern::Ok(sub) => match value {
+            Value::ResultOk(inner) => bind_pattern(sub, inner, slots),
+            _ => false,
+        },
+        Pattern::Err(sub) => match value {
+            Value::ResultErr(inner) => bind_pattern(sub, inner, slots),
+            _ => false,
+        },
+        Pattern::Some(sub) => match value {
+            Value::OptionSome(inner) => bind_pattern(sub, inner, slots),
+            _ => false,
+        },
+        Pattern::None => matches!(value, Value::OptionNone),
+    }
 }
 
 struct Eval<'a> {
@@ -76,14 +111,17 @@ struct Eval<'a> {
 }
 
 impl<'a> Eval<'a> {
-    fn tick(&mut self, depth: usize, at: usize) -> Result<()> {
+    fn tick(&mut self, depth: usize, at: usize) -> EvalResult<'a, ()> {
         if depth > 128 {
-            return Err(error(at, "call depth exceeded during evaluation"));
+            return Err(Abort::Error(error(
+                at,
+                "call depth exceeded during evaluation",
+            )));
         }
         self.steps = self
             .steps
             .checked_sub(1)
-            .ok_or_else(|| error(at, "evaluation step limit exceeded"))?;
+            .ok_or_else(|| Abort::Error(error(at, "evaluation step limit exceeded")))?;
         Ok(())
     }
     fn expr(
@@ -91,9 +129,9 @@ impl<'a> Eval<'a> {
         e: &'a Expr,
         slots: &mut [Option<Value<'a>>],
         depth: usize,
-    ) -> Result<Value<'a>> {
+    ) -> EvalResult<'a, Value<'a>> {
         self.tick(depth, e.at)?;
-        let fault = || error(e.at, "integer overflow or division by zero");
+        let fault = || Abort::Error(error(e.at, "integer overflow or division by zero"));
         Ok(match &e.kind {
             ExprKind::Int(n) => Value::Int(*n),
             ExprKind::Text(s) => Value::Text(s),
@@ -110,6 +148,48 @@ impl<'a> Eval<'a> {
                 Value::OptionSome(Box::new(self.expr(inner, slots, depth + 1)?))
             }
             ExprKind::OptionNone => Value::OptionNone,
+            ExprKind::Propagate(inner) => match self.expr(inner, slots, depth + 1)? {
+                Value::ResultOk(inner) | Value::OptionSome(inner) => *inner,
+                Value::ResultErr(inner) => return Err(Abort::Return(Value::ResultErr(inner))),
+                Value::OptionNone => return Err(Abort::Return(Value::OptionNone)),
+                _ => unreachable!("typed propagation operand"),
+            },
+            ExprKind::Match(scrutinee, arms) => {
+                let value = self.expr(scrutinee, slots, depth + 1)?;
+                let mut chosen = None;
+                for arm in arms {
+                    if bind_pattern(&arm.pattern, &value, slots) {
+                        chosen = Some(arm);
+                        break;
+                    }
+                }
+                let arm =
+                    chosen.ok_or_else(|| Abort::Error(error(e.at, "match failed at runtime")))?;
+                let result = self.expr(&arm.body, slots, depth + 1);
+                for &slot in &arm.drops {
+                    slots[slot] = None;
+                }
+                result?
+            }
+            ExprKind::Block(stmts, drops, value) => {
+                match self.block(stmts, slots, depth + 1)? {
+                    Flow::Next => {}
+                    Flow::Break | Flow::Continue => {
+                        return Err(Abort::Error(error(
+                            e.at,
+                            "loop control crossed a block expression",
+                        )));
+                    }
+                }
+                let result = self.expr(value, slots, depth + 1);
+                for &slot in drops {
+                    slots[slot] = None;
+                }
+                result?
+            }
+            ExprKind::Unreachable => {
+                return Err(Abort::Error(error(e.at, "unreachable match arm reached")));
+            }
             ExprKind::Call(name, args) => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {
@@ -121,7 +201,10 @@ impl<'a> Eval<'a> {
                 let integer = |n: usize| values[n].int();
                 match name.as_str() {
                     "tryReadInt" => {
-                        return Err(error(e.at, "runtime input requires an executable"));
+                        return Err(Abort::Error(error(
+                            e.at,
+                            "runtime input requires an executable",
+                        )));
                     }
                     "okInt" => return Ok(result_ok(integer(0))),
                     "errorInt" => return Ok(result_err(integer(0).max(1))),
@@ -245,18 +328,22 @@ impl<'a> Eval<'a> {
                     }
                     _ => {}
                 }
-                let f = self
-                    .functions
-                    .get(name.as_str())
-                    .copied()
-                    .ok_or_else(|| error(e.at, "runtime input requires an executable"))?;
+                let f = self.functions.get(name.as_str()).copied().ok_or_else(|| {
+                    Abort::Error(error(e.at, "runtime input requires an executable"))
+                })?;
                 let mut frame = vec![None; f.locals.len()];
                 for (slot, value) in frame.iter_mut().zip(values) {
                     *slot = Some(value);
                 }
-                match self.block(&f.body, &mut frame, depth + 1)? {
-                    Flow::Return(v) => v,
-                    _ => return Err(error(e.at, "function ended without returning a value")),
+                match self.block(&f.body, &mut frame, depth + 1) {
+                    Err(Abort::Return(v)) => v,
+                    Err(Abort::Error(message)) => return Err(Abort::Error(message)),
+                    Ok(_) => {
+                        return Err(Abort::Error(error(
+                            e.at,
+                            "function ended without returning a value",
+                        )));
+                    }
                 }
             }
             ExprKind::Unary(op, arg) => {
@@ -304,7 +391,7 @@ impl<'a> Eval<'a> {
         stmts: &'a [Stmt],
         slots: &mut [Option<Value<'a>>],
         depth: usize,
-    ) -> Result<Flow<'a>> {
+    ) -> EvalResult<'a, Flow> {
         for stmt in stmts {
             self.tick(depth, 0)?;
             match stmt {
@@ -315,10 +402,9 @@ impl<'a> Eval<'a> {
                         Value::Text(s) => s.len() + 1,
                         _ => 24,
                     };
-                    self.bytes = self
-                        .bytes
-                        .checked_sub(size)
-                        .ok_or_else(|| error(e.at, "evaluation output limit exceeded"))?;
+                    self.bytes = self.bytes.checked_sub(size).ok_or_else(|| {
+                        Abort::Error(error(e.at, "evaluation output limit exceeded"))
+                    })?;
                     self.output.push(match v {
                         Value::Int(n) => Output::Number(n),
                         Value::Bool(b) => Output::Bool(b),
@@ -326,7 +412,10 @@ impl<'a> Eval<'a> {
                         _ => unreachable!("non-scalar value cannot be printed"),
                     });
                 }
-                Stmt::Return(e) => return Ok(Flow::Return(self.expr(e, slots, depth + 1)?)),
+                Stmt::Return(e) => {
+                    let value = self.expr(e, slots, depth + 1)?;
+                    return Err(Abort::Return(value));
+                }
                 Stmt::Break(drops) | Stmt::Continue(drops) => {
                     for &slot in drops {
                         slots[slot] = None;
@@ -354,7 +443,6 @@ impl<'a> Eval<'a> {
                         match self.block(body, slots, depth + 1)? {
                             Flow::Next | Flow::Continue => (),
                             Flow::Break => break,
-                            flow => return Ok(flow),
                         }
                     }
                 }
@@ -368,7 +456,6 @@ impl<'a> Eval<'a> {
                         match self.block(body, slots, depth + 1)? {
                             Flow::Next | Flow::Continue => (),
                             Flow::Break => break,
-                            flow => return Ok(flow),
                         }
                     }
                 }
@@ -390,8 +477,12 @@ pub(super) fn evaluate(program: &Program) -> Result<Vec<Output>> {
         output: Vec::new(),
     };
     let main = eval.functions["main"];
-    eval.block(&main.body, &mut vec![None; main.locals.len()], 0)?;
-    Ok(eval.output)
+    let mut slots = vec![None; main.locals.len()];
+    match eval.block(&main.body, &mut slots, 0) {
+        Ok(_) => Ok(eval.output),
+        Err(Abort::Error(message)) => Err(message),
+        Err(Abort::Return(_)) => Err("return from entry function".into()),
+    }
 }
 
 #[cfg(test)]
@@ -515,6 +606,62 @@ mod tests {
                 Output::Bool(true),
                 Output::Text("ok".into()),
                 Output::Number(3),
+                Output::Number(5)
+            ]
+        );
+    }
+
+    #[test]
+    fn evaluates_match_and_propagation() {
+        let result = run(r#"
+            fn parse(flag: Bool) -> Result<Option<Int>, Int> {
+                if flag { return Ok(Some(7)) }
+                return Err(2)
+            }
+            fn doubled(flag: Bool) -> Result<Int, Int> {
+                let some: Result<Option<Int>, Int> = parse(flag)
+                let inner: Option<Int> = some?
+                let value = match inner {
+                    Some(n) => n * 2,
+                    None => 0,
+                }
+                return Ok(value)
+            }
+            fn fallible(flag: Bool) -> Int {
+                let value = match parse(flag) {
+                    Ok(Some(n)) => n,
+                    Ok(None) => 10,
+                    Err(_) => { return -1 },
+                }
+                return value
+            }
+            fn opt(flag: Bool) -> Option<Int> {
+                if !flag { return None }
+                let present: Option<Int> = Some(3)
+                let value = present? + 1
+                return Some(value)
+            }
+            fn main() {
+                print(valueOr(doubled(true), -1))
+                print(errorCode(doubled(false)))
+                print(fallible(false))
+                print(fallible(true))
+                print(valueOr(opt(true), -1))
+                print(isNone(opt(false)))
+                let r: Result<Int, Int> = Ok(5)
+                print(match r { Ok(v) => v, Err(e) => e })
+            }
+        "#)
+        .unwrap();
+        assert_eq!(
+            result,
+            [
+                Output::Number(14),
+                Output::Number(2),
+                Output::Number(-1),
+                Output::Number(7),
+                Output::Number(4),
+                Output::Bool(true),
                 Output::Number(5)
             ]
         );

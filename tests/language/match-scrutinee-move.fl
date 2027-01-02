@@ -1,0 +1,9 @@
+fn main() {
+    let r = bufferNew(1)
+    let n = match r {
+        Ok(_) => 1,
+        Err(_) => 0,
+    }
+    print(n)
+    print(isOk(r))
+}

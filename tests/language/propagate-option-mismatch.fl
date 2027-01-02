@@ -1,0 +1,6 @@
+fn f() -> Result<Int, Int> {
+    let x: Option<Int> = Some(1)
+    let n = x?
+    return Ok(n)
+}
+fn main() {}

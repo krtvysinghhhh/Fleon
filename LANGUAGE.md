@@ -63,8 +63,25 @@ and report a diagnostic when it is missing.
 error type is `Int`. `valueOr(resultOrOption, fallback)` extracts the success
 or `Some` payload and `errorOr(result, fallback)` extracts the error payload.
 Both require a copyable payload and reject owned payloads such as `Buffer` or
-structures containing one. Automatic result propagation and pattern matching
-are not yet provided.
+structures containing one.
+
+`match value { pattern => expression, ... }` evaluates the first arm whose
+pattern matches. Patterns are `_`, a binding name, integer, boolean, or text
+literals (including negative integer literals), `Ok(pattern)`, `Err(pattern)`,
+`Some(pattern)`, and `None`. Arms must be exhaustive, and an arm that can never
+match after earlier arms is rejected. An arm body is either an expression or a
+`{ ... }` block with statements followed by a final expression; a block whose
+statements end in `return` is accepted when the result type is already known
+from an expected type or an earlier arm. `break` and `continue` cannot cross a
+match-arm block. When the scrutinee is owned, matching moves it, owned payload
+bindings take ownership from it, and any remaining payload is destroyed after
+the selected arm.
+
+`expression?` unwraps the success payload of a `Result` or the payload of an
+`Option`. If the value is `Err` or `None`, the enclosing value function returns
+that failure immediately. For a `Result` operand, the function result must be a
+`Result` with the same error type; for an `Option` operand, it must be an
+`Option`. Owned wrappers and unwrapped payloads are moved rather than copied.
 
 `Buffer` is the heap-backed, uniquely owned runtime value. Programs obtain
 `Result<Buffer, Int>` with `bufferNew(capacity)` and `Option<Buffer>` with
@@ -85,7 +102,10 @@ releasing its previous storage. Passing one to an owning user-function
 parameter moves it and later use by the caller is a compile-time error.
 Returning one transfers ownership to the caller. The compiler inserts
 recursive destruction at scope and function exits, including early returns,
-break and continue, and clears moved values so outer cleanup is safe.
+`?` propagation, match arm exits, break and continue, and clears moved values
+so outer cleanup is safe. Owned values bound by match patterns are destroyed
+after their arm, and moved scrutinees or operands are cleared before outer
+cleanup.
 Loop-local values may move into functions and constructors; moving values
 declared outside the innermost loop remains rejected.
 
@@ -95,8 +115,9 @@ native code uses 64-bit pointers and WebAssembly uses 32-bit pointers. A
 sized to its largest variant. Layout computation rejects unsupported pointer
 widths, overflowing or excessive sizes, and nesting beyond the supported depth
 limit.
-Generated C includes static assertions for each type's size and alignment on
-the selected target.
+Generated C includes static assertions for each structural type's size,
+alignment, tag offset and size, and payload offset and size, plus scalar size
+and alignment, on the selected target.
 
 ## Output
 
@@ -112,7 +133,7 @@ passing hosted job for the exact revision.
 
 ## Unsupported features
 
-Result/Option propagation and pattern matching, user-defined generic types,
-structs and enums, references and borrowed parameters, broader heap
-collections, user-facing unsafe code, concurrency, and implicit conversions
-are not supported. The language remains experimental through the 0.x series.
+User-defined generic types, structs and enums, references and borrowed
+parameters, broader heap collections, error-type conversion in `?`,
+user-facing unsafe code, concurrency, and implicit conversions are not
+supported. The language remains experimental through the 0.x series.

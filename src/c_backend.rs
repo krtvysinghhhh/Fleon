@@ -2,7 +2,7 @@
 //! expression becomes a separate statement, including function arguments.
 //! Sum types use a general tagged representation generated from the type
 //! table with layout assertions and recursive destruction helpers.
-use crate::ir::{Expr, ExprKind, Function, Program, Stmt};
+use crate::ir::{Expr, ExprKind, Function, MatchArm, Pattern, Program, Stmt};
 use crate::modules::SourceMap;
 use crate::types::{TypeKind, Types};
 use crate::{Kind, Type};
@@ -123,10 +123,37 @@ fn emit_layout_asserts(out: &mut String, types: &Types, t: Type, index: usize) {
     if let (Ok(wasm), Ok(native)) = (types.layout(t, 4), types.layout(t, 8)) {
         writeln!(
             out,
-            "#ifdef FLEON_WASM\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {}, \"F{index} wasm layout\");\n#else\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {}, \"F{index} native layout\");\n#endif",
-            wasm.size, wasm.align, native.size, native.align
+            "#ifdef FLEON_WASM\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {} && __builtin_offsetof(struct F{index}, tag) == 0 && sizeof(((struct F{index}*)0)->tag) == {} && __builtin_offsetof(struct F{index}, u) == {} && sizeof(((struct F{index}*)0)->u) == {}, \"F{index} wasm layout\");\n#else\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {} && __builtin_offsetof(struct F{index}, tag) == 0 && sizeof(((struct F{index}*)0)->tag) == {} && __builtin_offsetof(struct F{index}, u) == {} && sizeof(((struct F{index}*)0)->u) == {}, \"F{index} native layout\");\n#endif",
+            wasm.size,
+            wasm.align,
+            wasm.tag_size,
+            wasm.payload_offset,
+            wasm.payload_size,
+            native.size,
+            native.align,
+            native.tag_size,
+            native.payload_offset,
+            native.payload_size
         )
         .unwrap();
+    }
+}
+
+fn emit_scalar_layout_asserts(out: &mut String, types: &Types) {
+    for (ty, name) in [
+        (Type::INT, "I"),
+        (Type::BOOL, "int"),
+        (Type::TEXT, "Text"),
+        (Type::BUFFER, "Buffer"),
+    ] {
+        if let (Ok(wasm), Ok(native)) = (types.layout(ty, 4), types.layout(ty, 8)) {
+            writeln!(
+                out,
+                "#ifdef FLEON_WASM\n_Static_assert(sizeof({name}) == {} && _Alignof({name}) == {}, \"{name} wasm scalar layout\");\n#else\n_Static_assert(sizeof({name}) == {} && _Alignof({name}) == {}, \"{name} native scalar layout\");\n#endif",
+                wasm.size, wasm.align, native.size, native.align
+            )
+            .unwrap();
+        }
     }
 }
 
@@ -144,6 +171,7 @@ fn emit_drop_field(out: &mut String, types: &Types, ty: Type, target: &str) {
 fn emit_type_support(program: &Program) -> String {
     let mut out = String::new();
     let types = &program.types;
+    emit_scalar_layout_asserts(&mut out, types);
     for index in 0..types.len() {
         let t = types.type_at(index);
         match types.kind(t) {
@@ -202,6 +230,16 @@ fn emit_type_support(program: &Program) -> String {
                 writeln!(
                     out,
                     "static {name} empty_{index}(void) {{ {name} r = {{0}}; r.tag = 2; return r; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static {value_ty} take_ok_{index}({name} *p) {{ {value_ty} v = p->u.ok; *p = empty_{index}(); return v; }}"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "static {error_ty} take_err_{index}({name} *p) {{ {error_ty} v = p->u.err; *p = empty_{index}(); return v; }}"
                 )
                 .unwrap();
                 if types.owns_resources(t) {
@@ -285,6 +323,11 @@ fn emit_type_support(program: &Program) -> String {
                     "static {name} empty_{index}(void) {{ {name} r = {{0}}; r.tag = 2; return r; }}"
                 )
                 .unwrap();
+                writeln!(
+                    out,
+                    "static {value_ty} take_some_{index}({name} *p) {{ {value_ty} v = p->u.some; *p = empty_{index}(); return v; }}"
+                )
+                .unwrap();
                 if types.owns_resources(t) {
                     writeln!(
                         out,
@@ -359,6 +402,8 @@ struct Lower<'a> {
     map: Option<&'a SourceMap>,
     owned: Vec<usize>,
     local_types: Vec<Type>,
+    owned_temps: Vec<(Type, String)>,
+    result: Option<Type>,
     types: &'a Types,
 }
 
@@ -381,7 +426,58 @@ impl Lower<'_> {
         let id = self.next;
         self.next += 1;
         writeln!(self.c, "{} t{id} = {init};", c_type(t)).unwrap();
+        let name = format!("t{id}");
+        if self.types.owns_resources(t) {
+            self.owned_temps.push((t, name.clone()));
+        }
+        name
+    }
+    fn raw_temp(&mut self, t: Type, init: &str) -> String {
+        let id = self.next;
+        self.next += 1;
+        writeln!(self.c, "{} t{id} = {init};", c_type(t)).unwrap();
         format!("t{id}")
+    }
+    fn raw_declared(&mut self, t: Type) -> String {
+        let id = self.next;
+        self.next += 1;
+        writeln!(self.c, "{} t{id};", c_type(t)).unwrap();
+        format!("t{id}")
+    }
+    fn forget_temp(&mut self, name: &str) {
+        if let Some(position) = self
+            .owned_temps
+            .iter()
+            .rposition(|(_, candidate)| candidate == name)
+        {
+            self.owned_temps.remove(position);
+        }
+    }
+    fn consume_owned(&mut self, ty: Type, lowered: &str) -> String {
+        if self.types.owns_resources(ty) {
+            let taken = self.take_place(ty, lowered);
+            self.forget_temp(lowered);
+            taken
+        } else {
+            lowered.to_owned()
+        }
+    }
+    fn c_int_literal(n: i64) -> String {
+        if n == i64::MIN {
+            "F_MIN".into()
+        } else {
+            format!("((I){n}LL)")
+        }
+    }
+    fn c_text(text: &str) -> String {
+        let mut lit = String::new();
+        for byte in text.bytes() {
+            write!(lit, "\\{byte:03o}").unwrap();
+        }
+        format!(
+            "((Text){{(const unsigned char *)\"{lit}\",{}}})",
+            text.len()
+        )
     }
     fn drop_place(&mut self, ty: Type, place: &str) {
         if !self.types.owns_resources(ty) {
@@ -404,16 +500,9 @@ impl Lower<'_> {
         use ExprKind::*;
         self.location(e.at);
         match &e.kind {
-            Int(i64::MIN) => "F_MIN".into(),
-            Int(n) => format!("((I){n}LL)"),
+            Int(n) => Self::c_int_literal(*n),
             Bool(b) => i32::from(*b).to_string(),
-            Text(s) => {
-                let mut lit = String::new();
-                for byte in s.bytes() {
-                    write!(lit, "\\{byte:03o}").unwrap();
-                }
-                format!("((Text){{(const unsigned char *)\"{lit}\",{}}})", s.len())
-            }
+            Text(s) => Self::c_text(s),
             Local(n) => format!("v{n}"),
             MoveLocal(n) => {
                 let taken = self.take_place(e.ty, &format!("v{n}"));
@@ -422,21 +511,50 @@ impl Lower<'_> {
             ResultOk(inner) => {
                 let id = e.ty.index();
                 let arg = self.expr(inner);
+                let arg = self.consume_owned(inner.ty, &arg);
                 self.temp(e.ty, &format!("ok_{id}({arg})"))
             }
             ResultErr(inner) => {
                 let id = e.ty.index();
                 let arg = self.expr(inner);
+                let arg = self.consume_owned(inner.ty, &arg);
                 self.temp(e.ty, &format!("err_{id}({arg})"))
             }
             OptionSome(inner) => {
                 let id = e.ty.index();
                 let arg = self.expr(inner);
+                let arg = self.consume_owned(inner.ty, &arg);
                 self.temp(e.ty, &format!("some_{id}({arg})"))
             }
             OptionNone => {
                 let id = e.ty.index();
                 self.temp(e.ty, &format!("none_{id}()"))
+            }
+            Propagate(inner) => self.propagate(inner),
+            Match(scrutinee, arms) => self.match_expr(e.ty, scrutinee, arms),
+            Block(stmts, drops, value) => {
+                self.block(stmts);
+                let result = self.expr(value);
+                for slot in drops {
+                    let ty = self.local_types[*slot];
+                    self.drop_place(ty, &format!("v{slot}"));
+                }
+                result
+            }
+            Unreachable => {
+                let init = if e.ty == Type::BUFFER {
+                    "empty_buffer()".to_owned()
+                } else if matches!(
+                    self.types.kind(e.ty),
+                    TypeKind::Result(_, _) | TypeKind::Option(_)
+                ) {
+                    format!("empty_{}()", e.ty.index())
+                } else {
+                    "0".to_owned()
+                };
+                let dummy = self.raw_temp(e.ty, &init);
+                writeln!(self.c, "fleon_fault();").unwrap();
+                dummy
             }
             Call(n, args) => {
                 let lowered = args.iter().map(|a| self.expr(a)).collect::<Vec<_>>();
@@ -473,21 +591,56 @@ impl Lower<'_> {
                     args_text
                 };
                 let result = self.temp(e.ty, &format!("{name}({call_args})"));
-                if matches!(
+                let builtin = matches!(
                     n.as_str(),
-                    "isOk"
+                    "readInt"
+                        | "argInt"
+                        | "argc"
+                        | "tryReadInt"
+                        | "okInt"
+                        | "errorInt"
+                        | "tryAdd"
+                        | "trySub"
+                        | "tryMul"
+                        | "tryDiv"
+                        | "bufferNew"
+                        | "bufferError"
+                        | "bufferTryNew"
+                        | "isOk"
                         | "isErr"
                         | "isSome"
                         | "isNone"
                         | "valueOr"
                         | "errorOr"
                         | "errorCode"
+                        | "bufferPush"
                         | "bufferLen"
                         | "bufferGet"
-                ) {
+                );
+                if builtin {
+                    if matches!(
+                        n.as_str(),
+                        "isOk"
+                            | "isErr"
+                            | "isSome"
+                            | "isNone"
+                            | "valueOr"
+                            | "errorOr"
+                            | "errorCode"
+                            | "bufferLen"
+                            | "bufferGet"
+                    ) {
+                        for (arg, lowered) in args.iter().zip(&lowered) {
+                            if self.types.owns_resources(arg.ty) && !matches!(arg.kind, Local(_)) {
+                                self.drop_place(arg.ty, lowered);
+                                self.forget_temp(lowered);
+                            }
+                        }
+                    }
+                } else {
                     for (arg, lowered) in args.iter().zip(&lowered) {
-                        if self.types.owns_resources(arg.ty) && !matches!(arg.kind, Local(_)) {
-                            self.drop_place(arg.ty, lowered);
+                        if self.types.owns_resources(arg.ty) {
+                            self.forget_temp(lowered);
                         }
                     }
                 }
@@ -551,6 +704,9 @@ impl Lower<'_> {
                         self.drop_place(e.ty, &format!("v{slot}"));
                     }
                     writeln!(self.c, "v{slot} = {x};").unwrap();
+                    if self.types.owns_resources(e.ty) {
+                        self.forget_temp(&x);
+                    }
                 }
                 Stmt::Print(e) => {
                     let arg = self.expr(e);
@@ -564,12 +720,14 @@ impl Lower<'_> {
                 }
                 Stmt::Return(e) => {
                     let mut arg = self.expr(e);
-                    if self.types.owns_resources(e.ty)
-                        && let ExprKind::Local(slot) = e.kind
-                    {
-                        arg = self.take_place(e.ty, &format!("v{slot}"));
+                    if self.types.owns_resources(e.ty) {
+                        if let ExprKind::Local(slot) = e.kind {
+                            arg = self.take_place(e.ty, &format!("v{slot}"));
+                        } else {
+                            self.forget_temp(&arg);
+                        }
                     }
-                    let result = self.temp(e.ty, &arg);
+                    let result = self.raw_temp(e.ty, &arg);
                     self.cleanup();
                     writeln!(self.c, "--call_depth; return {result};").unwrap();
                 }
@@ -618,11 +776,169 @@ impl Lower<'_> {
         }
     }
 
-    fn cleanup(&mut self) {
+    fn emit_all_drops(&mut self) {
+        let temps = self.owned_temps.clone();
+        for (ty, name) in temps.into_iter().rev() {
+            self.drop_place(ty, &name);
+        }
         for slot in self.owned.clone().into_iter().rev() {
             let ty = self.local_types[slot];
             self.drop_place(ty, &format!("v{slot}"));
         }
+    }
+    fn cleanup(&mut self) {
+        self.emit_all_drops();
+        self.owned_temps.clear();
+    }
+    fn propagate(&mut self, inner: &Expr) -> String {
+        let operand_ty = inner.ty;
+        let operand = self.expr(inner);
+        let target = self.result.expect("verified propagation");
+        let is_result = matches!(self.types.kind(operand_ty), TypeKind::Result(_, _));
+        let payload_ty = match self.types.kind(operand_ty) {
+            TypeKind::Result(value, _) => value,
+            TypeKind::Option(value) => value,
+            _ => unreachable!("typed propagation operand"),
+        };
+        let oi = operand_ty.index();
+        let ti = target.index();
+        let owned = self.types.owns_resources(operand_ty);
+        let condition = if is_result {
+            format!("{operand}.tag == 1")
+        } else {
+            format!("{operand}.tag == 0")
+        };
+        writeln!(self.c, "if ({condition}) {{").unwrap();
+        let init = if is_result {
+            if owned {
+                format!("err_{ti}(take_err_{oi}(&{operand}))")
+            } else {
+                format!("err_{ti}({operand}.u.err)")
+            }
+        } else {
+            format!("none_{ti}()")
+        };
+        let ret = self.raw_temp(target, &init);
+        self.emit_all_drops();
+        writeln!(self.c, "--call_depth; return {ret};").unwrap();
+        writeln!(self.c, "}}").unwrap();
+        let success = if is_result {
+            if owned {
+                format!("take_ok_{oi}(&{operand})")
+            } else {
+                format!("{operand}.u.ok")
+            }
+        } else if owned {
+            format!("take_some_{oi}(&{operand})")
+        } else {
+            format!("{operand}.u.some")
+        };
+        if owned {
+            self.forget_temp(&operand);
+        }
+        self.temp(payload_ty, &success)
+    }
+    fn pattern_test(&self, path: &str, ty: Type, pattern: &Pattern) -> String {
+        match pattern {
+            Pattern::Wild | Pattern::Bind(_) => "1".into(),
+            Pattern::Int(n) => format!("(({path}) == {})", Self::c_int_literal(*n)),
+            Pattern::Bool(b) => format!("(({path}) == {})", i32::from(*b)),
+            Pattern::Text(s) => format!("same_text({path}, {})", Self::c_text(s)),
+            Pattern::Ok(sub) => {
+                let TypeKind::Result(value, _) = self.types.kind(ty) else {
+                    return "0".into();
+                };
+                format!(
+                    "(({path}).tag == 0 && ({}))",
+                    self.pattern_test(&format!("({path}).u.ok"), value, sub)
+                )
+            }
+            Pattern::Err(sub) => {
+                let TypeKind::Result(_, error) = self.types.kind(ty) else {
+                    return "0".into();
+                };
+                format!(
+                    "(({path}).tag == 1 && ({}))",
+                    self.pattern_test(&format!("({path}).u.err"), error, sub)
+                )
+            }
+            Pattern::Some(sub) => {
+                let TypeKind::Option(value) = self.types.kind(ty) else {
+                    return "0".into();
+                };
+                format!(
+                    "(({path}).tag == 1 && ({}))",
+                    self.pattern_test(&format!("({path}).u.some"), value, sub)
+                )
+            }
+            Pattern::None => format!("(({path}).tag == 0)"),
+        }
+    }
+    fn pattern_bind(&mut self, path: &str, ty: Type, pattern: &Pattern) {
+        match pattern {
+            Pattern::Wild
+            | Pattern::Int(_)
+            | Pattern::Bool(_)
+            | Pattern::Text(_)
+            | Pattern::None => {}
+            Pattern::Bind(slot) => {
+                if ty == Type::BUFFER {
+                    writeln!(self.c, "v{slot} = take_buffer_value(&({path}));").unwrap();
+                } else if self.types.owns_resources(ty) {
+                    writeln!(self.c, "v{slot} = take_{}(&({path}));", ty.index()).unwrap();
+                } else {
+                    writeln!(self.c, "v{slot} = {path};").unwrap();
+                }
+            }
+            Pattern::Ok(sub) => {
+                if let TypeKind::Result(value, _) = self.types.kind(ty) {
+                    self.pattern_bind(&format!("({path}).u.ok"), value, sub);
+                }
+            }
+            Pattern::Err(sub) => {
+                if let TypeKind::Result(_, error) = self.types.kind(ty) {
+                    self.pattern_bind(&format!("({path}).u.err"), error, sub);
+                }
+            }
+            Pattern::Some(sub) => {
+                if let TypeKind::Option(value) = self.types.kind(ty) {
+                    self.pattern_bind(&format!("({path}).u.some"), value, sub);
+                }
+            }
+        }
+    }
+    fn match_expr(&mut self, result_ty: Type, scrutinee: &Expr, arms: &[MatchArm]) -> String {
+        let scrutinee_ty = scrutinee.ty;
+        let s = self.expr(scrutinee);
+        let res = self.raw_declared(result_ty);
+        let matched = self.next;
+        self.next += 1;
+        writeln!(self.c, "int m{matched} = 0;").unwrap();
+        for arm in arms {
+            let condition = self.pattern_test(&s, scrutinee_ty, &arm.pattern);
+            writeln!(self.c, "if (!m{matched} && ({condition})) {{").unwrap();
+            writeln!(self.c, "m{matched} = 1;").unwrap();
+            self.pattern_bind(&s, scrutinee_ty, &arm.pattern);
+            let value = self.expr(&arm.body);
+            writeln!(self.c, "{res} = {value};").unwrap();
+            if self.types.owns_resources(arm.body.ty) {
+                self.forget_temp(&value);
+            }
+            for slot in &arm.drops {
+                let ty = self.local_types[*slot];
+                self.drop_place(ty, &format!("v{slot}"));
+            }
+            writeln!(self.c, "}}").unwrap();
+        }
+        writeln!(self.c, "if (!m{matched}) fleon_fault();").unwrap();
+        if self.types.owns_resources(scrutinee_ty) {
+            self.drop_place(scrutinee_ty, &s);
+            self.forget_temp(&s);
+        }
+        if self.types.owns_resources(result_ty) {
+            self.owned_temps.push((result_ty, res.clone()));
+        }
+        res
     }
 }
 
@@ -642,6 +958,8 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         map,
         owned: Vec::new(),
         local_types: Vec::new(),
+        owned_temps: Vec::new(),
+        result: None,
         types: &program.types,
     };
     for f in &program.functions {
@@ -660,6 +978,8 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         }
         writeln!(out.c, "{} {{\nenter();", signature(f)).unwrap();
         out.local_types = f.locals.clone();
+        out.result = f.result;
+        out.owned_temps.clear();
         out.owned = f
             .locals
             .iter()

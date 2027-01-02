@@ -1,0 +1,55 @@
+fn result_copy() -> Result<Int, Int> {
+    let r: Result<Int, Int> = Ok(5)
+    let value = r?
+    if isOk(r) { return Ok(value) }
+    return Err(9)
+}
+fn option_copy() -> Option<Int> {
+    let o: Option<Int> = Some(5)
+    let value = o?
+    if isSome(o) { return Some(value + 1) }
+    return None
+}
+fn result_text() -> Result<Text, Int> {
+    let r: Result<Text, Int> = Ok("ok")
+    let value = r?
+    if value == "ok" && isOk(r) { return Ok(value) }
+    return Err(5)
+}
+fn result_fail() -> Result<Int, Int> {
+    let r: Result<Int, Int> = Err(7)
+    let value = r?
+    return Ok(value)
+}
+fn option_fail() -> Option<Int> {
+    let o: Option<Int> = None
+    let value = o?
+    return Some(value)
+}
+fn match_copy() -> Int {
+    let o: Option<Int> = Some(4)
+    let value = match o {
+        Some(n) => n,
+        None => 0,
+    }
+    if isSome(o) { return value }
+    return -1
+}
+fn nested(r: Result<Result<Int, Int>, Int>) -> Result<Int, Int> {
+    let value = match r {
+        Ok(inner) => inner?,
+        Err(e) => { return Err(e) }
+    }
+    return Ok(value)
+}
+fn main() {
+    print(valueOr(result_copy(), -1))
+    print(valueOr(option_copy(), -1))
+    print(valueOr(result_text(), "bad"))
+    print(errorCode(result_fail()))
+    print(isNone(option_fail()))
+    print(match_copy())
+    print(valueOr(nested(Ok(Ok(8))), -1))
+    print(errorCode(nested(Ok(Err(4)))))
+    print(errorCode(nested(Err(6))))
+}

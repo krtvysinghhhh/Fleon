@@ -1,0 +1,8 @@
+fn f(r: Option<Int>) -> Int {
+    return match r {
+        Some(v) => v,
+        None => 0,
+        _ => 1,
+    }
+}
+fn main() {}

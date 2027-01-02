@@ -1,0 +1,7 @@
+fn f(n: Int) -> Int {
+    return match n {
+        true => 1,
+        _ => 0,
+    }
+}
+fn main() {}

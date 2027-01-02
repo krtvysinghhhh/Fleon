@@ -1,0 +1,56 @@
+fn make(flag: Bool) -> Result<Buffer, Int> {
+    if !flag { return Err(1) }
+    return bufferNew(2)
+}
+fn early(r: Result<Buffer, Int>, flag: Bool) -> Result<Int, Int> {
+    let n = match r {
+        Ok(buf) => {
+            var inner = Some(buf)
+            let pushed = bufferPush(inner, 5)
+            if flag { return Ok(bufferLen(inner)) }
+            bufferLen(inner)
+        },
+        Err(e) => {
+            if flag { return Err(e) }
+            e
+        },
+    }
+    return Ok(n)
+}
+fn prop(r: Result<Buffer, Int>, flag: Bool) -> Result<Int, Int> {
+    let n = match r {
+        Ok(buf) => {
+            var opt: Result<Buffer, Int> = Ok(buf)
+            let buf2 = opt?
+            let count = bufferLen(Some(buf2))
+            if flag { return Ok(count) }
+            count
+        },
+        Err(e) => {
+            return Err(e)
+        },
+    }
+    return Ok(n + 1)
+}
+fn main() {
+    print(valueOr(early(bufferNew(2), true), -1))
+    print(valueOr(early(bufferNew(2), false), -1))
+    print(errorCode(early(Err(7), true)))
+    print(errorCode(early(Err(7), false)))
+    print(valueOr(prop(bufferNew(2), false), -1))
+    print(valueOr(prop(bufferNew(2), true), -1))
+    print(errorCode(prop(Err(3), false)))
+    for i in range(0, 4) {
+        let r: Result<Option<Buffer>, Int> = Ok(bufferTryNew(1))
+        let n = match r {
+            Ok(Some(b)) => {
+                var opt = Some(b)
+                let pushed = bufferPush(opt, i)
+                bufferLen(opt)
+            },
+            Ok(None) => -1,
+            Err(e) => e,
+        }
+        print(n)
+    }
+}

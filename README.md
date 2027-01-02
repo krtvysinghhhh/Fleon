@@ -22,7 +22,7 @@ The project is intentionally narrow: it documents the subset it implements, veri
 | Native code generation | Implemented | Typed IR lowered to C, then compiled with the host C toolchain. |
 | WebAssembly output | Implemented | Freestanding C lowering + `wasm-ld`; runs under the documented Node host. |
 | Runtime subset | Implemented | Typed functions, recursion, locals, branches, loops, short-circuit logic, checked integer arithmetic, runtime input/args. |
-| Recoverable values | Partial | Structural `Result<T, E>` and `Option<T>` layouts, constructors and inspection, including nested wrappers; no propagation or pattern matching. |
+| Recoverable values | Partial | Structural `Result<T, E>` and `Option<T>` layouts, constructors, inspection, `match` patterns, and `?` propagation, including nested wrappers; no user-defined generic types. |
 | Owned heap buffer | Partial | `Buffer` inside `Result`/`Option` wrappers with recursive move checks, deterministic cleanup, and bounds/allocation failures; no general collections. |
 | Tooling | Implemented | Formatter, fixture test runner, package lock/build helpers, reproducible source-release builder, minimal LSP/editor integration. |
 | Debugging | Partial | `fleonc debug` emits line tables, frames, locals, and a macOS dSYM; stepping coverage is limited. |
@@ -82,13 +82,13 @@ Supported constructs (see [LANGUAGE.md](LANGUAGE.md) for the normative subset):
 
 - `fn main()` entry point and typed functions with positional arguments.
 - `Int`, `Bool`, `Text`, `Buffer`, `IntResult`, and structural `Result<T, E>` / `Option<T>` types.
-- `let` / `var`, assignment, blocks, `if`/`else`, `while`, `for ... in range(...)`, `break`, `continue`, `return`.
+- `let` / `var`, assignment, blocks, `if`/`else`, `while`, `for ... in range(...)`, `break`, `continue`, `return`, `match`, and `?` propagation.
 - Checked 64-bit integer arithmetic and boolean logic with short-circuit evaluation.
-- `print`, `readInt`, `tryReadInt`, `argc`, `argInt`, checked arithmetic/result helpers, `Ok`/`Err`/`Some`/`None`, and result/option inspection.
+- `print`, `readInt`, `tryReadInt`, `argc`, `argInt`, checked arithmetic/result helpers, `Ok`/`Err`/`Some`/`None`, result/option inspection, `match` patterns, and `?`.
 - Owned `Buffer` operations (`bufferNew`, `bufferTryNew`, `bufferPush`, `bufferLen`, `bufferGet`) with recursive move/cleanup rules.
 - Relative file imports (`import "math/math.fl"`).
 
-Not supported: general generics, references/borrowing, general heap collections, user-facing FFI/unsafe, pattern matching, concurrency, and implicit conversions.
+Not supported: general generics, references/borrowing, general heap collections, user-facing FFI/unsafe, concurrency, and implicit conversions.
 
 ## Build from source
 
@@ -167,7 +167,7 @@ Target claims apply only to the exact commit and boundary documented by passing 
 
 - Experimental 0.x language; syntax and diagnostics may change.
 - No general heap collections, borrowing/lifetimes, generics, or user-facing FFI.
-- Error recovery is limited to integer/buffer result APIs; no `?` propagation.
+- Error recovery and matching cover structural `Result`/`Option` values; custom error enums and error-type conversion in `?` are not supported.
 - Native debug stepping assertions are limited; WebAssembly debugging is not a product feature.
 - Not suitable for processing untrusted source code or for production use.
 

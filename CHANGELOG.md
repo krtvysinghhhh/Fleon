@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added a typed-IR structural verifier invoked after parsing and optimization,
+  and asserted structural tag/payload offsets and scalar layouts in generated C.
+- Added `match` pattern matching with exhaustive/unreachable checks, nested
+  single-payload patterns, statement-block arms and owned pattern-binding
+  cleanup across evaluator, native and WebAssembly.
+- Added `?` propagation for structural `Result`/`Option` values with matching
+  error types, owned operand moves and early-return cleanup.
+- Added match/propagation cross-backend fixtures, ownership/sanitizer/
+  allocation-failure coverage, and Windows CRLF normalization for fixture reads.
 - Implemented general structural `Result<T, E>` and `Option<T>` layouts,
   constructors, inspection helpers and recursive owned-value cleanup across
   the evaluator, native backend and WebAssembly, with target layout assertions.

@@ -1,0 +1,4 @@
+fn main() {
+    let x = tryReadInt()?
+    print(valueOr(x, 0))
+}

@@ -26,8 +26,19 @@ a local into a return value or constructor payload clears the source before
 other locals are destroyed. Destruction clears the representation, making
 compiler-inserted outer cleanup safe after an earlier inner cleanup. Each
 interned structural type receives helpers generated from the program type
-table, and generated C contains static assertions checking its size and
-alignment against the target layout.
+table, and generated C contains static assertions checking its size,
+alignment, tag offset and size, and payload offset and size against the target
+layout, along with scalar size and alignment.
+
+A `match` scrutinee that owns resources is moved into the match. Owned values
+bound by arm patterns take ownership from the matched payload, and any payload
+left in the scrutinee is destroyed after the selected arm. Pattern bindings are
+destroyed after their arm, and a move out of a binding clears it before outer
+cleanup. The `?` operator moves its owned operand, transfers the unwrapped
+payload to the caller, and releases all owned locals and temporaries on early
+return, including active match-arm bindings. Loop control cannot cross a
+match-arm block, so arm-scoped owners are never left for an outer loop cleanup
+to handle.
 
 Capacity and byte-size arithmetic is checked. Growth allocates new storage,
 copies initialized elements, and releases the old allocation only after the new
@@ -43,9 +54,10 @@ allocations. Allocation failure inside a nested owned structure leaves it in a
 valid empty state that is still destroyed safely.
 
 This is not yet a complete language-wide memory-safety claim. `Buffer` remains
-the only exposed owning heap type. Borrowed parameters, user-defined structs
-and enums, general collections, references, recursive type definitions,
-closures, and FFI are outside this verified boundary. Break and continue
+the only exposed owning heap type. Patterns are limited to linear single-payload
+structural nesting. Borrowed parameters, user-defined structs and enums,
+general collections, references, recursive type definitions, closures, and FFI
+are outside this verified boundary. Break and continue
 destroy owners declared inside the exited loop. Loop-local moves are supported;
 moving a value declared outside the innermost loop is rejected. Argument moves
 are checked in evaluation order, and temporary owners used by read-only

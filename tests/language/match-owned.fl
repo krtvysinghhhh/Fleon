@@ -1,0 +1,41 @@
+fn take_buffer(r: Result<Buffer, Int>) -> Result<Buffer, Int> {
+    let b = match r {
+        Ok(buf) => buf,
+        Err(_) => { return Err(1) },
+    }
+    return Ok(b)
+}
+fn make(flag: Bool) -> Result<Buffer, Int> {
+    if !flag { return Err(9) }
+    return bufferNew(2)
+}
+fn propagate_owned_error(flag: Bool) -> Result<Int, Option<Buffer>> {
+    let maybe = bufferTryNew(1)
+    if flag { return Err(maybe) }
+    let outcome: Result<Int, Option<Buffer>> = Ok(11)
+    let value = outcome?
+    return Ok(value + 1)
+}
+fn main() {
+    let r: Result<Option<Buffer>, Int> = Ok(bufferTryNew(2))
+    let n = match r {
+        Ok(Some(b)) => {
+            var opt = Some(b)
+            let pushed = bufferPush(opt, 7)
+            bufferLen(opt)
+        },
+        Ok(None) => -1,
+        Err(e) => e,
+    }
+    print(n)
+    let taken = match take_buffer(make(true)) {
+        Ok(buf) => Some(buf),
+        Err(_) => None,
+    }
+    print(isSome(taken))
+    print(bufferLen(taken) >= 0)
+    print(valueOr(propagate_owned_error(false), -1))
+    let failed = propagate_owned_error(true)
+    print(isErr(failed))
+    print(match failed { Err(Some(b)) => bufferLen(Some(b)), Err(None) => -2, Ok(v) => v })
+}

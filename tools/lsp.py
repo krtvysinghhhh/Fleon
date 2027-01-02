@@ -10,8 +10,8 @@ import tempfile
 from urllib.parse import unquote, urlparse
 
 
-KEYWORDS = ["import", "fn", "main", "let", "var", "return", "if", "else", "while", "for", "in", "range", "break", "continue", "print", "true", "false"]
-TYPES = ["Int", "Bool", "Text", "IntResult"]
+KEYWORDS = ["import", "fn", "main", "let", "var", "return", "if", "else", "match", "while", "for", "in", "range", "break", "continue", "print", "true", "false"]
+TYPES = ["Int", "Bool", "Text", "Buffer", "IntResult", "Result", "Option"]
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 DECL = re.compile(r"\b(?:fn|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)")
 

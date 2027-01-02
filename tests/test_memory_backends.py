@@ -154,26 +154,27 @@ fn main() {
                 self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     def test_nested_structural_ownership_cleanup(self):
-        source = ROOT / "tests/language/structural-owned.fl"
-        expected = (ROOT / "tests/language/structural-owned.out").read_bytes()
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            for backend in ("native", "wasm"):
-                output = directory / ("structural.wasm" if backend == "wasm" else "structural")
-                self.compile(source, backend, output)
-                run = self.execute(backend, output)
-                self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
-                for threshold in (0, 1, 3, 7, 15):
-                    failed = self.execute(backend, output, threshold)
-                    self.assertEqual(failed.returncode, 0, failed.stderr)
-            if os.name != "nt":
-                output = directory / "structural-sanitized"
-                self.compile(source, "native", output, {"FLEON_SANITIZE": "1"})
-                run = self.execute("native", output, env={
-                    "ASAN_OPTIONS": f"detect_leaks={int(sys.platform != 'darwin')}:halt_on_error=1",
-                    "UBSAN_OPTIONS": "halt_on_error=1",
-                })
-                self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+        for fixture in ("structural-owned", "match-owned", "match-control-ownership"):
+            source = ROOT / f"tests/language/{fixture}.fl"
+            expected = (ROOT / f"tests/language/{fixture}.out").read_bytes().replace(b"\r\n", b"\n")
+            with self.subTest(fixture=fixture), tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                for backend in ("native", "wasm"):
+                    output = directory / ("structural.wasm" if backend == "wasm" else "structural")
+                    self.compile(source, backend, output)
+                    run = self.execute(backend, output)
+                    self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+                    for threshold in (0, 1, 3, 7, 15):
+                        failed = self.execute(backend, output, threshold)
+                        self.assertEqual(failed.returncode, 0, failed.stderr)
+                if os.name != "nt":
+                    output = directory / "structural-sanitized"
+                    self.compile(source, "native", output, {"FLEON_SANITIZE": "1"})
+                    run = self.execute("native", output, env={
+                        "ASAN_OPTIONS": f"detect_leaks={int(sys.platform != 'darwin')}:halt_on_error=1",
+                        "UBSAN_OPTIONS": "halt_on_error=1",
+                    })
+                    self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     @unittest.skipIf(os.name == "nt", "Clang sanitizer flags are unavailable in this gate")
     def test_generated_native_code_under_sanitizers(self):

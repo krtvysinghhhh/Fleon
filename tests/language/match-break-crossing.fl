@@ -1,0 +1,11 @@
+fn f(r: Option<Int>) -> Int {
+    while true {
+        let x = match r {
+            Some(v) => { break; v },
+            None => 0,
+        }
+        return x
+    }
+    return -1
+}
+fn main() {}

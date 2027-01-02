@@ -1,0 +1,6 @@
+fn f(r: Result<Int, Int>) -> Int {
+    return match r {
+        Ok(v) => v,
+    }
+}
+fn main() {}

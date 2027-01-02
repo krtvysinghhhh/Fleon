@@ -1,0 +1,59 @@
+fn parse(flag: Bool) -> Result<Option<Int>, Int> {
+    if flag { return Ok(Some(7)) }
+    return Err(2)
+}
+fn doubled(flag: Bool) -> Result<Int, Int> {
+    let some: Result<Option<Int>, Int> = parse(flag)
+    let inner: Option<Int> = some?
+    let value = match inner {
+        Some(n) => n * 2,
+        None => 0,
+    }
+    return Ok(value)
+}
+fn fallible(flag: Bool) -> Int {
+    let value = match parse(flag) {
+        Ok(Some(n)) => n,
+        Ok(None) => 10,
+        Err(_) => { return -1 },
+    }
+    return value
+}
+fn optional(flag: Bool) -> Option<Int> {
+    if !flag { return None }
+    let present: Option<Int> = Some(3)
+    let value = present? + 1
+    return Some(value)
+}
+fn classify(n: Int) -> Int {
+    return match n {
+        0 => 10,
+        1 => 20,
+        _ => 30,
+    }
+}
+fn describe(flag: Bool) -> Text {
+    return match flag {
+        true => "yes",
+        false => "no",
+    }
+}
+fn main() {
+    print(valueOr(doubled(true), -1))
+    print(errorCode(doubled(false)))
+    print(fallible(false))
+    print(fallible(true))
+    print(valueOr(optional(true), -1))
+    print(isNone(optional(false)))
+    let r: Result<Int, Int> = Ok(5)
+    print(match r { Ok(v) => v, Err(e) => e })
+    print(classify(0))
+    print(classify(1))
+    print(classify(9))
+    print(describe(true))
+    print(match parse(true) {
+        Ok(Some(n)) => n + 1,
+        Ok(None) => 0,
+        Err(code) => code * 10,
+    })
+}
