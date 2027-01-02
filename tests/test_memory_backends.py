@@ -66,6 +66,26 @@ class MemoryBackends(unittest.TestCase):
                 run = self.execute(backend, output)
                 self.assertEqual((run.returncode, run.stdout), (0, b"1999000\n"), run.stderr)
 
+    def test_failed_growth_keeps_original_buffer(self):
+        source = """fn main() {
+    var values = bufferNew(1)
+    let first = bufferPush(values, 17)
+    let failed = bufferPush(values, 23)
+    print(bufferLen(values))
+    print(valueOr(bufferGet(values, 0), -1))
+    print(errorCode(failed))
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            path = directory / "failed_growth.fl"
+            path.write_text(source)
+            for backend in ("native", "wasm"):
+                output = directory / ("failed_growth.wasm" if backend == "wasm" else "failed_growth")
+                self.compile(path, backend, output)
+                run = self.execute(backend, output, fail_after=1)
+                self.assertEqual((run.returncode, run.stdout), (0, b"1\n17\n6\n"), run.stderr)
+
     def test_owned_argument_moves_into_callee(self):
         source = """fn make() -> Result<Buffer, Int> {
     var values = bufferNew(1)

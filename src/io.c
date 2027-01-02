@@ -43,6 +43,24 @@ void *fleon_alloc(size_t size) {
     return allocation + 1;
 }
 
+void *fleon_realloc(void *pointer, size_t old_size, size_t new_size) {
+    if (!pointer) return fleon_alloc(new_size);
+    if (allocation_count >= fail_after || new_size > SIZE_MAX - sizeof(struct Allocation)) return NULL;
+    struct Allocation **link = &allocations;
+    while (*link && (void *)(*link + 1) != pointer) link = &(*link)->next;
+    if (!*link || (*link)->size != old_size) {
+        fputs("fleon: invalid allocation resize\n", stderr);
+        exit(70);
+    }
+    struct Allocation *previous = *link;
+    struct Allocation *resized = realloc(previous, sizeof(*resized) + new_size);
+    if (!resized) return NULL;
+    resized->size = new_size;
+    *link = resized;
+    ++allocation_count;
+    return resized + 1;
+}
+
 void fleon_free(void *pointer, size_t size) {
     if (!pointer) return;
     struct Allocation **link = &allocations;

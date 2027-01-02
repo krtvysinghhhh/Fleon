@@ -19,6 +19,10 @@ Rust programs on identical algorithms, inputs, and optimization levels.
   (`rustc -C opt-level=2 -C overflow-checks=on`) alongside Fleon (`clang -O2`).
 - Performance results apply only to the measured workload, hardware, compiler
   versions, and revision recorded by the runner. No blanket claim is made.
+- Native buffer growth resizes its tracked allocation in place when the host
+  allocator can do so. WebAssembly uses tracked allocate-copy-free growth,
+  because its host allocator is a linear-memory free-list rather than the C
+  allocator.
 
 ## Running
 

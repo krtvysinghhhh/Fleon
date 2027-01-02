@@ -49,7 +49,8 @@ function input() {
   if (error) fail(65, "expected a signed 64-bit decimal integer on stdin");
   return value;
 }
-const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), { env: {
+let instance;
+const env = {
   write(p,n) { process.stdout.write(Buffer.from(instance.exports.memory.buffer,p,n)); },
   fleon_read_int: input,
   fleon_try_read_int(valuePointer, errorPointer) {
@@ -87,6 +88,18 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2])
     allocations.set(pointer, size);
     return pointer;
   },
+  fleon_realloc(pointer, oldSize, newSize) {
+    pointer >>>= 0;
+    oldSize = Math.ceil((oldSize >>> 0) / 8) * 8;
+    newSize = Math.ceil((newSize >>> 0) / 8) * 8;
+    if (!pointer) return env.fleon_alloc(newSize);
+    if (allocations.get(pointer) !== oldSize) fail(70, "invalid allocation resize");
+    const next = env.fleon_alloc(newSize);
+    if (!next) return 0;
+    new Uint8Array(instance.exports.memory.buffer).copyWithin(next, pointer, pointer + oldSize);
+    env.fleon_free(pointer, oldSize);
+    return next;
+  },
   fleon_free(pointer, size) {
     pointer >>>= 0;
     if (!pointer) return;
@@ -111,6 +124,7 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2])
   },
   fleon_fault() { fail(66,"integer arithmetic fault"); },
   fleon_depth_fault() { fail(1,"call depth exceeded"); },
-}});
+};
+({ instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), { env }));
 (instance.exports.fleon_main ?? instance.exports.main)();
 if (allocations.size) fail(70, "owned allocation leaked");

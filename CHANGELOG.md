@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Buffer capacity growth now uses a tracked resize in the native allocator,
+  avoiding a second live buffer while preserving the original allocation on
+  failure. WebAssembly retains tracked allocate-copy-free growth. Native and
+  WebAssembly allocation-failure tests verify that failed growth preserves the
+  old buffer and its contents.
+- Re-measured the full benchmark suite on macOS arm64 (7 runs plus warmup).
+  Fleon `buffer_accum` measured 5.621 ms and 18,160 KiB peak RSS versus Rust
+  `-O2` at 7.323 ms and 19,360 KiB; Fleon `struct_grid` measured 9.502 ms
+  versus 14.628 ms; Fleon `numeric_collatz` measured 33.928 ms versus
+  25.553 ms. Fleon leads on two workloads and trails on one; this does not
+  establish a general performance advantage.
 - Added reproducible Rust vs. Fleon benchmark suite (`benchmarks/run_benchmarks.py`,
   `benchmarks/workloads/`, `tests/test_benchmarks.py`) measuring runtime,
   variance, peak RSS, binary size, and compile time against `rustc -C opt-level=2`

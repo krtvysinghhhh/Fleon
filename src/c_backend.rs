@@ -37,6 +37,7 @@ extern I fleon_argc(void);
 extern I fleon_arg_int(I);
 extern void fleon_try_read_int(I *, I *);
 extern void *fleon_alloc(Size);
+extern void *fleon_realloc(void *, Size, Size);
 extern void fleon_free(void *, Size);
 extern void fleon_assert_no_leaks(void);
 typedef struct { const unsigned char *data; Size size; } Text;
@@ -82,10 +83,8 @@ static int buffer_push_value(Buffer *r, I value) {
     if (r->length == r->capacity) {
         Size next = r->capacity ? r->capacity * 2 : 4;
         if (next < r->capacity || next > ((Size)-1)/sizeof(I)) return 5;
-        I *data = fleon_alloc(next * sizeof(I));
+        I *data = fleon_realloc(r->data, r->capacity * sizeof(I), next * sizeof(I));
         if (!data) return 6;
-        for (Size i = 0; i < r->length; ++i) data[i] = r->data[i];
-        fleon_free(r->data, r->capacity * sizeof(I));
         r->data = data;
         r->capacity = next;
     }
