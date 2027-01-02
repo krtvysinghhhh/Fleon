@@ -1,0 +1,73 @@
+struct Segment {
+    start: Point,
+    end: Point,
+    active: Bool,
+}
+
+struct Point {
+    flag: Bool,
+    x: Int,
+    label: Text,
+    y: Int,
+}
+
+fn manhattan(a: &Point, b: &Point) -> Int {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    return dx + dy
+}
+
+fn shift(p: Point, dx: Int, dy: Int) -> Point {
+    return Point {
+        y: p.y + dy,
+        label: p.label,
+        x: p.x + dx,
+        flag: p.flag,
+    }
+}
+
+fn checkedMidpoint(s: &Segment) -> Result<Point, Int> {
+    if !s.active {
+        return Err(11)
+    }
+    let mx = tryDiv(s.start.x + s.end.x, 2)?
+    let my = tryDiv(s.start.y + s.end.y, 2)?
+    return Ok(Point {
+        flag: true,
+        x: mx,
+        label: "mid",
+        y: my,
+    })
+}
+
+fn main() {
+    let a = Point {
+        y: 2,
+        x: 1,
+        label: "a",
+        flag: true,
+    }
+    let b = shift(a, 5, 7)
+    print(manhattan(&a, &b))
+    print(b.x)
+    print(b.y)
+    print(b.label)
+
+    let seg = Segment {
+        start: a,
+        end: b,
+        active: true,
+    }
+    let mid = match checkedMidpoint(&seg) {
+        Ok(p) => p.x + p.y,
+        Err(code) => -code,
+    }
+    print(mid)
+
+    let inactive = Segment {
+        start: a,
+        end: b,
+        active: false,
+    }
+    print(errorCode(checkedMidpoint(&inactive)))
+}

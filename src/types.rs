@@ -14,6 +14,13 @@ pub(crate) enum TypeKind {
     Buffer,
     Result(Type, Type),
     Option(Type),
+    Struct(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StructDef {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
 }
 
 /// Compiler limit on structural type nesting. The parser reports a diagnostic
@@ -98,6 +105,8 @@ impl Type {
 pub(crate) struct Types {
     kinds: Vec<TypeKind>,
     ids: HashMap<TypeKind, Type>,
+    structs: Vec<StructDef>,
+    struct_names: HashMap<String, Type>,
 }
 
 impl Default for Types {
@@ -105,6 +114,8 @@ impl Default for Types {
         let mut table = Self {
             kinds: Vec::new(),
             ids: HashMap::new(),
+            structs: Vec::new(),
+            struct_names: HashMap::new(),
         };
         for kind in [
             TypeKind::Int,
@@ -131,6 +142,94 @@ impl Types {
         id
     }
 
+    pub fn declare_struct(&mut self, name: String) -> (usize, Type) {
+        let struct_id = self.structs.len();
+        self.structs.push(StructDef {
+            name: name.clone(),
+            fields: Vec::new(),
+        });
+        let ty = self.intern(TypeKind::Struct(struct_id));
+        self.struct_names.insert(name, ty);
+        (struct_id, ty)
+    }
+
+    pub fn set_struct_fields(&mut self, struct_id: usize, fields: Vec<(String, Type)>) {
+        self.structs[struct_id].fields = fields;
+    }
+
+    pub fn struct_by_name(&self, name: &str) -> Option<Type> {
+        self.struct_names.get(name).copied()
+    }
+
+    pub fn struct_def(&self, struct_id: usize) -> &StructDef {
+        &self.structs[struct_id]
+    }
+
+    pub fn struct_count(&self) -> usize {
+        self.structs.len()
+    }
+
+    pub fn check_struct_cycles(&self) -> Result<(), String> {
+        // 0 = unvisited, 1 = visiting, 2 = done
+        let mut state = vec![0u8; self.structs.len()];
+        fn visit_type(types: &Types, ty: Type, state: &mut [u8]) -> Result<(), String> {
+            match types.kinds[ty.0] {
+                TypeKind::Result(v, e) => {
+                    visit_type(types, v, state)?;
+                    visit_type(types, e, state)
+                }
+                TypeKind::Option(v) => visit_type(types, v, state),
+                TypeKind::Struct(id) => visit_struct(types, id, state),
+                _ => Ok(()),
+            }
+        }
+        fn visit_struct(types: &Types, id: usize, state: &mut [u8]) -> Result<(), String> {
+            match state[id] {
+                1 => {
+                    return Err(format!(
+                        "recursive struct type `{}` is not supported",
+                        types.structs[id].name
+                    ));
+                }
+                2 => return Ok(()),
+                _ => {}
+            }
+            state[id] = 1;
+            for &(_, field_ty) in &types.structs[id].fields {
+                visit_type(types, field_ty, state)?;
+            }
+            state[id] = 2;
+            Ok(())
+        }
+        for id in 0..self.structs.len() {
+            visit_struct(self, id, &mut state)?;
+        }
+        Ok(())
+    }
+
+    pub fn struct_field_offsets(
+        &self,
+        struct_id: usize,
+        pointer_width: usize,
+    ) -> Result<Vec<usize>, LayoutError> {
+        if !(MIN_POINTER_WIDTH..=MAX_POINTER_WIDTH).contains(&pointer_width)
+            || !pointer_width.is_power_of_two()
+        {
+            return Err(LayoutError::UnsupportedPointerWidth(pointer_width));
+        }
+        let mut offset = 0usize;
+        let mut offsets = Vec::with_capacity(self.structs[struct_id].fields.len());
+        for &(_, field_ty) in &self.structs[struct_id].fields {
+            let fl = self.layout_at(field_ty, pointer_width, MAX_TYPE_SIZE, 1)?;
+            offset = round_up(offset, fl.align)?;
+            offsets.push(offset);
+            offset = offset
+                .checked_add(fl.size)
+                .ok_or(LayoutError::SizeOverflow)?;
+        }
+        Ok(offsets)
+    }
+
     pub fn len(&self) -> usize {
         self.kinds.len()
     }
@@ -153,6 +252,7 @@ impl Types {
                 format!("Result<{}, {}>", self.label(value), self.label(error))
             }
             TypeKind::Option(value) => format!("Option<{}>", self.label(value)),
+            TypeKind::Struct(id) => self.structs[id].name.clone(),
         }
     }
 
@@ -165,6 +265,10 @@ impl Types {
                 self.owns_resources(value) || self.owns_resources(error)
             }
             TypeKind::Option(value) => self.owns_resources(value),
+            TypeKind::Struct(id) => self.structs[id]
+                .fields
+                .iter()
+                .any(|&(_, fty)| self.owns_resources(fty)),
             _ => false,
         }
     }
@@ -249,6 +353,23 @@ impl Types {
             TypeKind::Option(value) => {
                 let value = self.layout_at(value, pointer_width, max_size, depth + 1)?;
                 self.sum_layout(&[value], max_size)
+            }
+            TypeKind::Struct(id) => {
+                let mut offset = 0usize;
+                let mut align = 1usize;
+                for &(_, field_ty) in &self.structs[id].fields {
+                    let fl = self.layout_at(field_ty, pointer_width, max_size, depth + 1)?;
+                    offset = round_up(offset, fl.align)?;
+                    offset = offset
+                        .checked_add(fl.size)
+                        .ok_or(LayoutError::SizeOverflow)?;
+                    align = align.max(fl.align);
+                }
+                let size = round_up(offset, align)?;
+                if size > max_size {
+                    return Err(LayoutError::TooLarge);
+                }
+                Ok(Layout::scalar(size, align))
             }
         }
     }
@@ -388,5 +509,47 @@ mod tests {
         }
         assert_eq!(types.layout(deep, 8), Err(LayoutError::DepthLimit));
         assert!(types.validate_layout(Type::BUFFER_RESULT).is_ok());
+    }
+
+    #[test]
+    fn computes_struct_layouts_ownership_and_cycles() {
+        let mut types = Types::default();
+        let (point_id, point_ty) = types.declare_struct("Point".into());
+        types.set_struct_fields(
+            point_id,
+            vec![
+                ("flag".into(), Type::BOOL),
+                ("x".into(), Type::INT),
+                ("label".into(), Type::TEXT),
+            ],
+        );
+        assert!(types.check_struct_cycles().is_ok());
+        assert!(!types.owns_resources(point_ty));
+        let native = types.layout(point_ty, 8).unwrap();
+        assert_eq!((native.size, native.align), (32, 8));
+        assert_eq!(
+            types.struct_field_offsets(point_id, 8).unwrap(),
+            vec![0, 8, 16]
+        );
+        let wasm = types.layout(point_ty, 4).unwrap();
+        assert_eq!((wasm.size, wasm.align), (24, 8));
+        assert_eq!(
+            types.struct_field_offsets(point_id, 4).unwrap(),
+            vec![0, 8, 16]
+        );
+
+        let (holder_id, holder_ty) = types.declare_struct("Holder".into());
+        types.set_struct_fields(holder_id, vec![("buf".into(), Type::BUFFER_RESULT)]);
+        assert!(types.owns_resources(holder_ty));
+
+        let (node_id, node_ty) = types.declare_struct("Node".into());
+        let opt_node = types.intern(TypeKind::Option(node_ty));
+        types.set_struct_fields(node_id, vec![("next".into(), opt_node)]);
+        assert!(
+            types
+                .check_struct_cycles()
+                .unwrap_err()
+                .contains("recursive struct")
+        );
     }
 }

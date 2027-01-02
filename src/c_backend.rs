@@ -174,13 +174,136 @@ fn emit_drop_field(out: &mut String, types: &Types, ty: Type, target: &str) {
     }
 }
 
+fn emit_zero_init(types: &Types, ty: Type) -> String {
+    match types.kind(ty) {
+        TypeKind::Int | TypeKind::Bool => "0".into(),
+        TypeKind::Text => "(Text){0, 0}".into(),
+        TypeKind::Buffer => "empty_buffer()".into(),
+        TypeKind::Result(_, _) | TypeKind::Option(_) | TypeKind::Struct(_) => {
+            format!("empty_{}()", ty.index())
+        }
+    }
+}
+
+fn emit_struct_layout_asserts(
+    out: &mut String,
+    types: &Types,
+    t: Type,
+    struct_id: usize,
+    index: usize,
+) {
+    if let (Ok(wasm), Ok(native), Ok(wasm_off), Ok(native_off)) = (
+        types.layout(t, 4),
+        types.layout(t, 8),
+        types.struct_field_offsets(struct_id, 4),
+        types.struct_field_offsets(struct_id, 8),
+    ) {
+        let wasm_fields = wasm_off
+            .iter()
+            .enumerate()
+            .map(|(fi, off)| format!(" && __builtin_offsetof(struct F{index}, f{fi}) == {off}"))
+            .collect::<String>();
+        let native_fields = native_off
+            .iter()
+            .enumerate()
+            .map(|(fi, off)| format!(" && __builtin_offsetof(struct F{index}, f{fi}) == {off}"))
+            .collect::<String>();
+        writeln!(
+            out,
+            "#ifdef FLEON_WASM\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {}{wasm_fields}, \"F{index} wasm struct layout\");\n#else\n_Static_assert(sizeof(F{index}) == {} && _Alignof(F{index}) == {}{native_fields}, \"F{index} native struct layout\");\n#endif",
+            wasm.size, wasm.align, native.size, native.align
+        )
+        .unwrap();
+    }
+}
+
+fn topo_order(types: &Types) -> Vec<usize> {
+    let mut visited = vec![false; types.len()];
+    let mut order = Vec::with_capacity(types.len());
+    fn visit(types: &Types, idx: usize, visited: &mut [bool], order: &mut Vec<usize>) {
+        if visited[idx] {
+            return;
+        }
+        visited[idx] = true;
+        match types.kind(types.type_at(idx)) {
+            TypeKind::Result(v, e) => {
+                visit(types, v.index(), visited, order);
+                visit(types, e.index(), visited, order);
+            }
+            TypeKind::Option(v) => visit(types, v.index(), visited, order),
+            TypeKind::Struct(id) => {
+                for &(_, fty) in &types.struct_def(id).fields {
+                    visit(types, fty.index(), visited, order);
+                }
+            }
+            _ => {}
+        }
+        order.push(idx);
+    }
+    for idx in 0..types.len() {
+        visit(types, idx, &mut visited, &mut order);
+    }
+    order
+}
+
 fn emit_type_support(program: &Program) -> String {
     let mut out = String::new();
     let types = &program.types;
     emit_scalar_layout_asserts(&mut out, types);
-    for index in 0..types.len() {
+    for index in topo_order(types) {
         let t = types.type_at(index);
         match types.kind(t) {
+            TypeKind::Struct(struct_id) => {
+                let name = format!("F{index}");
+                let def = types.struct_def(struct_id);
+                writeln!(out, "typedef struct {name} {name};").unwrap();
+                write!(out, "struct {name} {{ ").unwrap();
+                for (fi, &(_, fty)) in def.fields.iter().enumerate() {
+                    write!(out, "{} f{fi}; ", c_type(fty)).unwrap();
+                }
+                writeln!(out, "}};").unwrap();
+                emit_struct_layout_asserts(&mut out, types, t, struct_id, index);
+                let params = def
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, &(_, fty))| format!("{} a{fi}", c_type(fty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let inits = (0..def.fields.len())
+                    .map(|fi| format!("a{fi}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "static {name} make_{index}({params}) {{ {name} s = {{ {inits} }}; return s; }}"
+                )
+                .unwrap();
+                let empties = def
+                    .fields
+                    .iter()
+                    .map(|&(_, fty)| emit_zero_init(types, fty))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    out,
+                    "static {name} empty_{index}(void) {{ {name} s = {{ {empties} }}; return s; }}"
+                )
+                .unwrap();
+                if types.owns_resources(t) {
+                    writeln!(
+                        out,
+                        "static {name} take_{index}({name} *p) {{ {name} r = *p; *p = empty_{index}(); return r; }}"
+                    )
+                    .unwrap();
+                    writeln!(out, "static void drop_{index}({name} *p) {{").unwrap();
+                    for (fi, &(_, fty)) in def.fields.iter().enumerate().rev() {
+                        emit_drop_field(&mut out, types, fty, &format!("p->f{fi}"));
+                    }
+                    writeln!(out, "    *p = empty_{index}();").unwrap();
+                    writeln!(out, "}}").unwrap();
+                }
+            }
             TypeKind::Result(value, error) => {
                 let name = format!("F{index}");
                 let value_ty = c_type(value);
@@ -418,6 +541,28 @@ impl Lower<'_> {
     fn is_borrowed(&self, slot: usize) -> bool {
         self.borrowed_params.get(slot).copied().unwrap_or(false)
     }
+    fn place_expr(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Local(slot) => Some(if self.is_borrowed(*slot) {
+                format!("(*v{slot})")
+            } else {
+                format!("v{slot}")
+            }),
+            ExprKind::Field(base, idx) => self.place_expr(base).map(|p| format!("{p}.f{idx}")),
+            _ => None,
+        }
+    }
+    fn borrow_place(&self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Local(slot) => Some(if self.is_borrowed(*slot) {
+                format!("v{slot}")
+            } else {
+                format!("&v{slot}")
+            }),
+            ExprKind::Field(base, idx) => self.place_expr(base).map(|p| format!("&({p}.f{idx})")),
+            _ => None,
+        }
+    }
     fn location(&mut self, at: usize) {
         if let Some((path, line, _)) = self.map.and_then(|map| map.location(at)) {
             write!(self.c, "#line {line} \"").unwrap();
@@ -525,6 +670,43 @@ impl Lower<'_> {
                 self.temp(e.ty, &taken)
             }
             Borrow(_) => unreachable!("verified borrow outside call"),
+            StructLit(inits) => {
+                let mut lowered = vec![String::new(); inits.len()];
+                for (idx, init) in inits {
+                    let val = self.expr(init);
+                    lowered[*idx] = self.consume_owned(init.ty, &val);
+                }
+                self.temp(
+                    e.ty,
+                    &format!("make_{}({})", e.ty.index(), lowered.join(",")),
+                )
+            }
+            Field(base, idx) => {
+                if let Local(slot) = base.kind {
+                    let place = if self.is_borrowed(slot) {
+                        format!("(*v{slot}).f{idx}")
+                    } else {
+                        format!("v{slot}.f{idx}")
+                    };
+                    if self.types.owns_resources(e.ty) {
+                        place
+                    } else {
+                        self.temp(e.ty, &place)
+                    }
+                } else {
+                    let lowered = self.expr(base);
+                    if self.types.owns_resources(e.ty) {
+                        format!("({lowered}).f{idx}")
+                    } else {
+                        let out = self.temp(e.ty, &format!("({lowered}).f{idx}"));
+                        if self.types.owns_resources(base.ty) {
+                            self.drop_place(base.ty, &lowered);
+                            self.forget_temp(&lowered);
+                        }
+                        out
+                    }
+                }
+            }
             ResultOk(inner) => {
                 let id = e.ty.index();
                 let arg = self.expr(inner);
@@ -563,7 +745,7 @@ impl Lower<'_> {
                     "empty_buffer()".to_owned()
                 } else if matches!(
                     self.types.kind(e.ty),
-                    TypeKind::Result(_, _) | TypeKind::Option(_)
+                    TypeKind::Result(_, _) | TypeKind::Option(_) | TypeKind::Struct(_)
                 ) {
                     format!("empty_{}()", e.ty.index())
                 } else {
@@ -578,12 +760,8 @@ impl Lower<'_> {
                 let mut lowered = Vec::with_capacity(args.len());
                 for arg in args {
                     if let Borrow(inner) = &arg.kind {
-                        let ptr = if let Local(slot) = inner.kind {
-                            if self.is_borrowed(slot) {
-                                format!("v{slot}")
-                            } else {
-                                format!("&v{slot}")
-                            }
+                        let ptr = if let Some(lval) = self.borrow_place(inner) {
+                            lval
                         } else {
                             let val = self.expr(inner);
                             if self.types.owns_resources(inner.ty) {
@@ -672,7 +850,9 @@ impl Lower<'_> {
                             | "bufferGet"
                     ) {
                         for (arg, lowered) in args.iter().zip(&lowered) {
-                            if self.types.owns_resources(arg.ty) && !matches!(arg.kind, Local(_)) {
+                            if self.types.owns_resources(arg.ty)
+                                && !matches!(arg.kind, Local(_) | Field(_, _))
+                            {
                                 self.drop_place(arg.ty, lowered);
                                 self.forget_temp(lowered);
                             }

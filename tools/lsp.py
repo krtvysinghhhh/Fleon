@@ -10,10 +10,10 @@ import tempfile
 from urllib.parse import unquote, urlparse
 
 
-KEYWORDS = ["import", "fn", "main", "let", "var", "return", "if", "else", "match", "while", "for", "in", "range", "break", "continue", "print", "true", "false"]
+KEYWORDS = ["import", "fn", "struct", "main", "let", "var", "return", "if", "else", "match", "while", "for", "in", "range", "break", "continue", "print", "true", "false"]
 TYPES = ["Int", "Bool", "Text", "Buffer", "IntResult", "Result", "Option"]
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-DECL = re.compile(r"\b(?:fn|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)")
+DECL = re.compile(r"\b(?:fn|struct|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def path_of(uri):

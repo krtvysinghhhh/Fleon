@@ -81,14 +81,14 @@ flowchart LR
 Supported constructs (see [LANGUAGE.md](LANGUAGE.md) for the normative subset):
 
 - `fn main()` entry point and typed functions with positional value or read-only borrowed (`&T`) arguments.
-- `Int`, `Bool`, `Text`, `Buffer`, `IntResult`, and structural `Result<T, E>` / `Option<T>` types.
+- `Int`, `Bool`, `Text`, `Buffer`, user-defined `struct` types, `IntResult`, and structural `Result<T, E>` / `Option<T>` types.
 - `let` / `var`, assignment, blocks, `if`/`else`, `while`, `for ... in range(...)`, `break`, `continue`, `return`, `match`, and `?` propagation.
 - Checked 64-bit integer arithmetic and boolean logic with short-circuit evaluation.
 - `print`, `readInt`, `tryReadInt`, `argc`, `argInt`, checked arithmetic/result helpers, `Ok`/`Err`/`Some`/`None`, result/option inspection, `match` patterns, and `?`.
 - Owned `Buffer` operations (`bufferNew`, `bufferTryNew`, `bufferPush`, `bufferLen`, `bufferGet`) with recursive move/cleanup rules.
 - Relative file imports (`import "math/math.fl"`).
 
-Not supported: general generics, mutable borrows or escaping references, user-defined structs/enums, general heap collections, user-facing FFI/unsafe, concurrency, and implicit conversions.
+Not supported: general generics, user-defined enums, mutable borrows or escaping references, recursive types, general heap collections, user-facing FFI/unsafe, concurrency, and implicit conversions.
 
 ## Build from source
 

@@ -1,0 +1,9 @@
+struct Holder {
+    data: Result<Buffer, Int>,
+}
+
+fn main() {
+    let h = Holder { data: bufferNew(1) }
+    let copy = h.data
+    print(bufferLen(copy))
+}

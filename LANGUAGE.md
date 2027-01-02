@@ -2,13 +2,17 @@
 
 ## Program structure
 
-A program contains one `fn main() { ... }` entry point. Before `main`, declare
-functions with typed parameters and a return type, such as
-`fn double(value: Int) -> Int { return value * 2 }`. Parameters may also be
+A program contains one `fn main() { ... }` entry point. Top-level declarations
+may define functions and `struct` types in any order (for example
+`struct Point { x: Int, y: Int }` and
+`fn double(value: Int) -> Int { return value * 2 }`). Parameters may also be
 read-only borrows using `&T` (for example `fn sum(buf: &Result<Buffer, Int>) -> Int`),
 called explicitly with `&expr`. Supported types are
-`Int`, `Bool`, `Text`, `Buffer`, and structural `Result<T, E>` and `Option<T>`
-types built recursively from them. `IntResult` remains a compatibility
+`Int`, `Bool`, `Text`, `Buffer`, user-defined `struct` types, and structural
+`Result<T, E>` and `Option<T>` types built recursively from them. Structs must
+declare at least one field (up to 64), may not be recursive (directly or
+through wrappers), and are constructed with `Name { field: expr, ... }` and
+accessed with `value.field`. `IntResult` remains a compatibility
 spelling for `Result<Int, Int>`. `Buffer` must be wrapped in `Result` or
 `Option` (directly or through nested wrappers); a bare `Buffer` annotation is
 rejected. Omitted annotations default to `Int`. Structural values cannot be
@@ -98,8 +102,10 @@ or `bufferPush` on an absent buffer returns its stored error code, or 1 for
 `None`.
 
 Owned structural values cannot be copied, printed, or compared. Ownership is
-inherited recursively: a `Result` or `Option` that contains a `Buffer` at any
-depth is owned. A mutable owning binding can be reassigned from a fresh value,
+inherited recursively: a `Result`, `Option`, or `struct` that contains a `Buffer`
+at any depth is owned. Reading a copyable field from a struct copies that field;
+owned struct fields cannot be copied or partially moved out, but may be
+inspected by read-only builtins or borrowed via `&s.field`. A mutable owning binding can be reassigned from a fresh value,
 releasing its previous storage. Passing one to an owning user-function
 parameter moves it and later use by the caller is a compile-time error.
 Passing `&value` to a read-only borrowed parameter (`&T`) lends access for the
@@ -125,8 +131,9 @@ sized to its largest variant. Layout computation rejects unsupported pointer
 widths, overflowing or excessive sizes, and nesting beyond the supported depth
 limit.
 Generated C includes static assertions for each structural type's size,
-alignment, tag offset and size, and payload offset and size, plus scalar size
-and alignment, on the selected target.
+alignment, tag offset and size, and payload offset and size (and each struct's
+size, alignment, and field offsets), plus scalar size and alignment, on the
+selected target.
 
 ## Output
 
@@ -142,7 +149,8 @@ passing hosted job for the exact revision.
 
 ## Unsupported features
 
-User-defined generic types, structs and enums, mutable borrows (`&mut`),
-local or returned references, broader heap collections, error-type conversion
-in `?`, user-facing unsafe code, concurrency, and implicit conversions are not
-supported. The language remains experimental through the 0.x series.
+User-defined generic types and enums, mutable borrows (`&mut`),
+local or returned references, recursive struct definitions, broader heap
+collections, error-type conversion in `?`, user-facing unsafe code, concurrency,
+and implicit conversions are not supported. The language remains experimental
+through the 0.x series.

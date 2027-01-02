@@ -17,6 +17,7 @@ enum Value<'a> {
     ResultErr(Box<Value<'a>>),
     OptionSome(Box<Value<'a>>),
     OptionNone,
+    Struct(Vec<Value<'a>>),
 }
 
 impl Value<'_> {
@@ -139,6 +140,22 @@ impl<'a> Eval<'a> {
             ExprKind::Local(i) => slots[*i].clone().expect("initialized binding"),
             ExprKind::MoveLocal(i) => slots[*i].take().expect("available owned binding"),
             ExprKind::Borrow(inner) => self.expr(inner, slots, depth + 1)?,
+            ExprKind::StructLit(inits) => {
+                let mut fields = vec![None; inits.len()];
+                for (idx, init) in inits {
+                    fields[*idx] = Some(self.expr(init, slots, depth + 1)?);
+                }
+                Value::Struct(
+                    fields
+                        .into_iter()
+                        .map(|v| v.expect("initialized field"))
+                        .collect(),
+                )
+            }
+            ExprKind::Field(base, idx) => match self.expr(base, slots, depth + 1)? {
+                Value::Struct(fields) => fields[*idx].clone(),
+                _ => unreachable!("typed struct field access"),
+            },
             ExprKind::ResultOk(inner) => {
                 Value::ResultOk(Box::new(self.expr(inner, slots, depth + 1)?))
             }

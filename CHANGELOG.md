@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added user-defined `struct` types with named fields, `Name { field: expr }`
+  construction, `.field` access, cycle rejection, per-target C/Wasm layout and
+  field-offset static assertions, recursive ownership and cleanup, and
+  cross-backend/sanitizer/allocation-failure tests.
 - Added read-only borrowed parameters (`&T`, explicit `&arg` call syntax)
   across parser, typed IR, IR verifier, evaluator, native C (`const T *`), and
   WebAssembly, with call-site aliasing checks, borrow forwarding, temporary

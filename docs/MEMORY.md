@@ -1,12 +1,15 @@
 # Memory safety boundary
 
-Fleon's enforced ownership boundary covers structural `Result<T, E>` and
-`Option<T>` values over `Int`, `Bool`, `Text`, and `Buffer`, including nested
-wrappers. `Int`, `Bool`, immutable literal `Text`, and structural values that
-contain no `Buffer` are copyable. `Buffer` itself is never directly
-declarable; it appears only inside a `Result` or `Option` wrapper. Any
-structural value that transitively contains a `Buffer` is owned: direct
-copies, comparison, and printing are compile-time errors. Mutable owners may
+Fleon's enforced ownership boundary covers structural `Result<T, E>`,
+`Option<T>`, and user-defined `struct` values over `Int`, `Bool`, `Text`, and
+`Buffer`, including nested wrappers and structs. `Int`, `Bool`, immutable
+literal `Text`, and structural/struct values that contain no `Buffer` are
+copyable. `Buffer` itself is never directly declarable; it appears only inside
+a `Result` or `Option` wrapper. Any structural or struct value that transitively
+contains a `Buffer` is owned: direct copies, comparison, and printing are
+compile-time errors. Copying or partially moving an owned struct field is
+rejected, while reading copyable fields or borrowing owned fields (`&s.field`
+or read-only builtins) is allowed. Mutable owners may
 be reassigned from fresh values. Passing one to an owned user-function
 parameter or constructor payload moves it, and returning one transfers
 ownership; the source becomes moved and any later use is a compile-time
@@ -62,7 +65,7 @@ valid empty state that is still destroyed safely.
 This is not yet a complete language-wide memory-safety claim. `Buffer` remains
 the only exposed owning heap type. Patterns are limited to linear single-payload
 structural nesting. Mutable borrows (`&mut`), escaping or local references,
-user-defined structs and enums, general collections, recursive type
+user-defined enums and generics, general collections, recursive type
 definitions, closures, and FFI are outside this verified boundary. Break and continue
 destroy owners declared inside the exited loop. Loop-local moves are supported;
 moving a value declared outside the innermost loop is rejected. Argument moves

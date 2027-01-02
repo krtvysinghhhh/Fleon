@@ -10,6 +10,7 @@ use types::Type;
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
     Fn,
+    Struct,
     Main,
     Return,
     Print,
@@ -19,6 +20,7 @@ enum Kind {
     RBrace,
     Comma,
     Colon,
+    Dot,
     Arrow,
     Plus,
     Minus,
@@ -106,6 +108,10 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             b':' => {
                 i += 1;
                 Kind::Colon
+            }
+            b'.' => {
+                i += 1;
+                Kind::Dot
             }
             b'}' => {
                 i += 1;
@@ -201,6 +207,7 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
                 }
                 match &source[at..i] {
                     "fn" => Kind::Fn,
+                    "struct" => Kind::Struct,
                     "main" => Kind::Main,
                     "print" => Kind::Print,
                     "let" => Kind::Let,

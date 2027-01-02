@@ -154,7 +154,13 @@ fn main() {
                 self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     def test_nested_structural_ownership_cleanup(self):
-        for fixture in ("structural-owned", "match-owned", "match-control-ownership", "borrow_params"):
+        for fixture in (
+            "structural-owned",
+            "match-owned",
+            "match-control-ownership",
+            "borrow_params",
+            "struct_owned",
+        ):
             source = ROOT / f"tests/language/{fixture}.fl"
             expected = (ROOT / f"tests/language/{fixture}.out").read_bytes().replace(b"\r\n", b"\n")
             with self.subTest(fixture=fixture), tempfile.TemporaryDirectory() as temporary:

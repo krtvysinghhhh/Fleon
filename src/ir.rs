@@ -72,7 +72,10 @@ impl Cursor<'_> {
                 self.need(Kind::Greater)?;
                 Ok(self.types.intern(TypeKind::Option(value)))
             }
-            _ => Err(error(at, "unknown type")),
+            name => self
+                .types
+                .struct_by_name(name)
+                .ok_or_else(|| error(at, "unknown type")),
         }
     }
 }
@@ -152,6 +155,8 @@ pub enum ExprKind {
     Local(usize),
     MoveLocal(usize),
     Borrow(Box<Expr>),
+    StructLit(Vec<(usize, Expr)>),
+    Field(Box<Expr>, usize),
     ResultOk(Box<Expr>),
     ResultErr(Box<Expr>),
     OptionSome(Box<Expr>),
@@ -223,10 +228,20 @@ impl Body<'_> {
     fn expr_expected(&mut self, min: u8, expected: Option<Type>) -> Result<Expr> {
         self.nested(|this| this.expression(min, expected))
     }
+    fn reject_owned_field(&self, e: &Expr) -> Result<()> {
+        if self.c.types.owns_resources(e.ty) && matches!(e.kind, ExprKind::Field(_, _)) {
+            return Err(error(
+                e.at,
+                "cannot copy or partially move owned struct field",
+            ));
+        }
+        Ok(())
+    }
     fn move_local_if_owned(&mut self, arg: &mut Expr, ty: Type) -> Result<()> {
         if !self.c.types.owns_resources(ty) {
             return Ok(());
         }
+        self.reject_owned_field(arg)?;
         let ExprKind::Local(slot) = arg.kind else {
             return Ok(());
         };
@@ -249,13 +264,70 @@ impl Body<'_> {
         Ok(())
     }
     fn consume_if_owned_local(&mut self, e: &mut Expr) -> Result<()> {
-        if self.c.types.owns_resources(e.ty)
-            && let ExprKind::Local(_) = e.kind
-        {
-            let ty = e.ty;
-            self.move_local_if_owned(e, ty)?;
+        if self.c.types.owns_resources(e.ty) {
+            self.reject_owned_field(e)?;
+            if let ExprKind::Local(_) = e.kind {
+                let ty = e.ty;
+                self.move_local_if_owned(e, ty)?;
+            }
         }
         Ok(())
+    }
+    fn struct_literal(&mut self, name: &str, at: usize) -> Result<(Type, ExprKind)> {
+        let struct_ty = self
+            .c
+            .types
+            .struct_by_name(name)
+            .ok_or_else(|| error(at, &format!("unknown struct `{name}`")))?;
+        let TypeKind::Struct(struct_id) = self.c.types.kind(struct_ty) else {
+            unreachable!("struct type kind");
+        };
+        let fields: Vec<(String, Type)> = self.c.types.struct_def(struct_id).fields.clone();
+        self.c.need(Kind::LBrace)?;
+        let mut seen = vec![false; fields.len()];
+        let mut inits = Vec::with_capacity(fields.len());
+        while !self.c.eat(&Kind::RBrace) {
+            if self.c.kind() == &Kind::End {
+                return Err(self.c.err("expected `}`"));
+            }
+            let field_at = self.c.tokens[self.c.i].at;
+            let field_name = self.c.name()?;
+            let Some(field_idx) = fields.iter().position(|(f, _)| f == &field_name) else {
+                return Err(error(
+                    field_at,
+                    &format!("unknown field `{field_name}` on struct `{name}`"),
+                ));
+            };
+            if seen[field_idx] {
+                return Err(error(
+                    field_at,
+                    &format!("duplicate field `{field_name}` in struct `{name}`"),
+                ));
+            }
+            seen[field_idx] = true;
+            self.c.need(Kind::Colon)?;
+            let field_ty = fields[field_idx].1;
+            let mut val = self.expr_expected(0, Some(field_ty))?;
+            self.check(&val, field_ty, "field value")?;
+            self.move_local_if_owned(&mut val, field_ty)?;
+            inits.push((field_idx, val));
+            if self.c.eat(&Kind::Comma) {
+                continue;
+            }
+            if self.c.kind() == &Kind::RBrace {
+                continue;
+            }
+            return Err(self.c.err("expected `,` or `}` after struct field"));
+        }
+        for (idx, was_seen) in seen.iter().enumerate() {
+            if !was_seen {
+                return Err(error(
+                    at,
+                    &format!("missing field `{}` in struct `{name}`", fields[idx].0),
+                ));
+            }
+        }
+        Ok((struct_ty, ExprKind::StructLit(inits)))
     }
     fn check_pattern_ty(&self, found: Type, want: Type, at: usize, what: &str) -> Result<()> {
         if found == want {
@@ -846,7 +918,7 @@ impl Body<'_> {
                     }
                     let inner = self.expr_expected(0, Some(want))?;
                     self.check(&inner, want, "argument")?;
-                    if let ExprKind::Local(slot) = inner.kind {
+                    if let Some(slot) = root_local(&inner) {
                         self.active_borrows.push(slot);
                     }
                     args.push(Expr {
@@ -911,6 +983,11 @@ impl Body<'_> {
             }
             Kind::Match => self.match_expression(at, expected)?,
             Kind::Name(n) if self.c.eat(&Kind::LParen) => self.call(&n, at, expected)?,
+            Kind::Name(n)
+                if self.c.types.struct_by_name(&n).is_some() && self.c.kind() == &Kind::LBrace =>
+            {
+                self.struct_literal(&n, at)?
+            }
             Kind::Name(n) if n == "None" => self.none_constructor(at, expected)?,
             Kind::Name(n) => {
                 let &(slot, _) = self
@@ -947,6 +1024,38 @@ impl Body<'_> {
         };
         let mut left = Expr { ty, kind, at };
         loop {
+            if self.c.eat(&Kind::Dot) {
+                let dot_at = self.c.tokens[self.c.i - 1].at;
+                let field_at = self.c.tokens[self.c.i].at;
+                let field_name = self.c.name()?;
+                let TypeKind::Struct(struct_id) = self.c.types.kind(left.ty) else {
+                    return Err(error(
+                        dot_at,
+                        &format!(
+                            "field access requires a struct value, found {}",
+                            self.c.types.label(left.ty)
+                        ),
+                    ));
+                };
+                let def = self.c.types.struct_def(struct_id);
+                let Some((field_idx, &(_, field_ty))) = def
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (f, _))| f == &field_name)
+                else {
+                    return Err(error(
+                        field_at,
+                        &format!("unknown field `{field_name}` on struct `{}`", def.name),
+                    ));
+                };
+                left = Expr {
+                    ty: field_ty,
+                    kind: ExprKind::Field(Box::new(left), field_idx),
+                    at: dot_at,
+                };
+                continue;
+            }
             if !self.c.eat(&Kind::Question) {
                 break;
             }
@@ -1109,6 +1218,7 @@ impl Body<'_> {
                     .ok_or_else(|| error(at, "return outside value function"))?;
                 let value = self.expr_expected(0, Some(ty))?;
                 self.check(&value, ty, "return value")?;
+                self.reject_owned_field(&value)?;
                 if self.c.types.owns_resources(ty)
                     && let ExprKind::Local(slot) = value.kind
                     && self.borrowed.contains(&slot)
@@ -1203,6 +1313,7 @@ impl Body<'_> {
                 let slot_ty = self.locals[slot];
                 let x = self.expr_expected(0, Some(slot_ty))?;
                 self.check(&x, slot_ty, "assignment")?;
+                self.reject_owned_field(&x)?;
                 if self.c.types.owns_resources(slot_ty) && matches!(x.kind, ExprKind::Local(_)) {
                     return Err(error(
                         at,
@@ -1234,6 +1345,7 @@ impl Body<'_> {
         if let Some(t) = annotated {
             self.check(&e, t, "binding")?;
         }
+        self.reject_owned_field(&e)?;
         if self.c.types.owns_resources(e.ty) && matches!(e.kind, ExprKind::Local(_)) {
             return Err(error(
                 e.at,
@@ -1245,6 +1357,29 @@ impl Body<'_> {
     }
 }
 
+fn root_local(e: &Expr) -> Option<usize> {
+    match &e.kind {
+        ExprKind::Local(slot) => Some(*slot),
+        ExprKind::Field(base, _) => root_local(base),
+        _ => None,
+    }
+}
+
+fn skip_braced(c: &mut Cursor<'_>) -> Result<()> {
+    c.need(Kind::LBrace)?;
+    let mut depth = 1;
+    while depth > 0 {
+        match c.kind() {
+            Kind::LBrace => depth += 1,
+            Kind::RBrace => depth -= 1,
+            Kind::End => return Err(c.err("expected `}`")),
+            _ => {}
+        }
+        c.i += 1;
+    }
+    Ok(())
+}
+
 pub fn parse(source: &str) -> Result<Program> {
     let tokens = lex(source)?;
     let mut types = Types::default();
@@ -1253,10 +1388,96 @@ pub fn parse(source: &str) -> Result<Program> {
         i: 0,
         types: &mut types,
     };
+    let mut struct_decls = Vec::new();
+    let mut fn_starts = Vec::new();
+    while !matches!(c.kind(), Kind::End) {
+        if c.eat(&Kind::Struct) {
+            let decl_at = c.tokens[c.i].at;
+            let name = c.name()?;
+            if matches!(
+                name.as_str(),
+                "Int"
+                    | "Bool"
+                    | "Text"
+                    | "Buffer"
+                    | "IntResult"
+                    | "Result"
+                    | "Option"
+                    | "Ok"
+                    | "Err"
+                    | "Some"
+                    | "None"
+            ) || c.types.struct_by_name(&name).is_some()
+            {
+                return Err(error(decl_at, "duplicate or reserved struct name"));
+            }
+            let (struct_id, struct_ty) = c.types.declare_struct(name);
+            let body_start = c.i;
+            skip_braced(&mut c)?;
+            struct_decls.push((struct_id, struct_ty, decl_at, body_start));
+        } else if c.eat(&Kind::Fn) {
+            fn_starts.push(c.i);
+            // Advance to opening brace of function body and skip it.
+            while !matches!(c.kind(), Kind::LBrace | Kind::End) {
+                c.i += 1;
+            }
+            skip_braced(&mut c)?;
+        } else {
+            return Err(c.err("expected `fn` or `struct`"));
+        }
+    }
+
+    for &(struct_id, _, decl_at, body_start) in &struct_decls {
+        c.i = body_start;
+        c.need(Kind::LBrace)?;
+        let mut fields: Vec<(String, Type)> = Vec::new();
+        while !c.eat(&Kind::RBrace) {
+            if c.kind() == &Kind::End {
+                return Err(c.err("expected `}`"));
+            }
+            let field_at = c.tokens[c.i].at;
+            let field_name = c.name()?;
+            if fields.iter().any(|(f, _)| f == &field_name) {
+                return Err(error(field_at, "duplicate struct field"));
+            }
+            c.need(Kind::Colon)?;
+            let field_ty = c.type_at_depth(0)?;
+            if !field_ty.materializable() {
+                return Err(
+                    c.err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>")
+                );
+            }
+            fields.push((field_name, field_ty));
+            if fields.len() > 64 {
+                return Err(c.err("struct exceeds maximum of 64 fields"));
+            }
+            if c.eat(&Kind::Comma) {
+                continue;
+            }
+            if c.kind() == &Kind::RBrace {
+                continue;
+            }
+            return Err(c.err("expected `,` or `}` after struct field"));
+        }
+        if fields.is_empty() {
+            return Err(error(decl_at, "struct must declare at least one field"));
+        }
+        c.types.set_struct_fields(struct_id, fields);
+    }
+
+    c.types
+        .check_struct_cycles()
+        .map_err(|msg| error(0, &msg))?;
+    for &(_, struct_ty, decl_at, _) in &struct_decls {
+        c.types
+            .validate_layout(struct_ty)
+            .map_err(|e| error(decl_at, &e.to_string()))?;
+    }
+
     let mut order = Vec::new();
     let mut funcs = HashMap::new();
-    while !matches!(c.kind(), Kind::End) {
-        c.need(Kind::Fn)?;
+    for fn_start in fn_starts {
+        c.i = fn_start;
         let decl_at = c.tokens[c.i].at;
         let main = c.eat(&Kind::Main);
         let name = if main { "main".to_owned() } else { c.name()? };
@@ -1290,6 +1511,7 @@ pub fn parse(source: &str) -> Result<Program> {
                 | "bufferLen"
                 | "bufferGet"
         ) || funcs.contains_key(&name)
+            || c.types.struct_by_name(&name).is_some()
         {
             return Err(error(decl_at, "duplicate function or reserved function"));
         }
@@ -1334,17 +1556,7 @@ pub fn parse(source: &str) -> Result<Program> {
             return Err(c.err("Buffer must be wrapped in Result<Buffer, Int> or Option<Buffer>"));
         }
         let body = c.i;
-        c.need(Kind::LBrace)?;
-        let mut depth = 1;
-        while depth > 0 {
-            match c.kind() {
-                Kind::LBrace => depth += 1,
-                Kind::RBrace => depth -= 1,
-                Kind::End => return Err(c.err("expected `}`")),
-                _ => {}
-            }
-            c.i += 1
-        }
+        skip_braced(&mut c)?;
         order.push(name.clone());
         funcs.insert(
             name.clone(),
@@ -1428,7 +1640,7 @@ fn pattern_covered(rows: &[&Pattern], ty: Type, types: &Types) -> bool {
         return true;
     }
     match types.kind(ty) {
-        TypeKind::Int | TypeKind::Text | TypeKind::Buffer => false,
+        TypeKind::Int | TypeKind::Text | TypeKind::Buffer | TypeKind::Struct(_) => false,
         TypeKind::Bool => {
             let has = |wanted: bool| {
                 rows.iter()
@@ -1522,6 +1734,10 @@ fn pattern_useful(rows: &[&Pattern], q: &Pattern, ty: Type, types: &Types) -> bo
 /// enforces these while building expressions; the verifier re-checks them after
 /// optimization and in tests so backend lowering never receives invalid IR.
 pub fn verify(program: &Program) -> Result<()> {
+    program
+        .types
+        .check_struct_cycles()
+        .map_err(|msg| error(0, &msg))?;
     let mut functions = HashMap::new();
     for function in &program.functions {
         if functions.insert(function.name.as_str(), function).is_some() {
@@ -1718,6 +1934,47 @@ impl Verify<'_> {
                     e.at,
                     "IR verifier: borrow expression outside borrowed parameter",
                 ));
+            }
+            ExprKind::StructLit(inits) => {
+                let TypeKind::Struct(struct_id) = types.kind(e.ty) else {
+                    return Err(error(
+                        e.at,
+                        "IR verifier: struct literal without struct type",
+                    ));
+                };
+                if struct_id >= types.struct_count() {
+                    return Err(error(e.at, "IR verifier: unknown struct id"));
+                }
+                let def = types.struct_def(struct_id);
+                if inits.len() != def.fields.len() {
+                    return Err(error(
+                        e.at,
+                        "IR verifier: struct literal field count mismatch",
+                    ));
+                }
+                let mut seen = vec![false; def.fields.len()];
+                for (idx, init) in inits {
+                    if *idx >= def.fields.len() || seen[*idx] {
+                        return Err(error(
+                            e.at,
+                            "IR verifier: invalid or duplicate struct literal field",
+                        ));
+                    }
+                    seen[*idx] = true;
+                    self.expr(init)?;
+                    self.expect(init, def.fields[*idx].1, "struct field")?;
+                }
+            }
+            ExprKind::Field(base, idx) => {
+                self.expr(base)?;
+                let TypeKind::Struct(struct_id) = types.kind(base.ty) else {
+                    return Err(error(e.at, "IR verifier: field access on non-struct value"));
+                };
+                let def = types.struct_def(struct_id);
+                let Some(&(_, field_ty)) = def.fields.get(*idx) else {
+                    return Err(error(e.at, "IR verifier: field index out of bounds"));
+                };
+                self.expect(e, field_ty, "field access")?;
             }
             ExprKind::ResultOk(inner) => {
                 let TypeKind::Result(value, _) = types.kind(e.ty) else {
@@ -2166,8 +2423,14 @@ fn fold(e: &mut Expr) {
             fold(inner);
             None
         }
-        ExprKind::Propagate(inner) | ExprKind::Borrow(inner) => {
+        ExprKind::Propagate(inner) | ExprKind::Borrow(inner) | ExprKind::Field(inner, _) => {
             fold(inner);
+            None
+        }
+        ExprKind::StructLit(inits) => {
+            for (_, init) in inits {
+                fold(init);
+            }
             None
         }
         ExprKind::Match(scrutinee, arms) => {

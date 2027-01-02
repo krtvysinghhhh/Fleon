@@ -27,7 +27,15 @@ after the call). Call-site aliasing checks reject moving or mutating a local
 while it is borrowed in the same call, and borrowed owned parameters cannot be
 moved, mutated, or returned.
 
+User-defined `struct` types (`struct Name { field: Type, ... }`, construction
+`Name { field: expr }`, and `.field` access) are now implemented across lexer,
+parser, type table, IR verifier, evaluator, native C, and WebAssembly. Structs
+support forward references, out-of-order field initialization with source-order
+evaluation, cycle rejection, per-target size/alignment/field-offset static
+assertions, recursive ownership inheritance and cleanup, and field borrowing
+(`&s.field`).
+
 Remaining: mutable borrows (`&mut`), escaping/local references, general
-loop-carried moves, user-defined structs/enums and generic types, error-type
+loop-carried moves, user-defined enums and generic types, error-type
 conversion in `?`, general collections, recursive type definitions, closures,
 FFI, concurrency and self-hosting.

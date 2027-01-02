@@ -1,0 +1,12 @@
+struct Holder {
+    data: Result<Buffer, Int>,
+}
+
+fn both(a: &Result<Buffer, Int>, h: Holder) -> Int {
+    return bufferLen(a) + bufferLen(h.data)
+}
+
+fn main() {
+    let h = Holder { data: bufferNew(1) }
+    print(both(&h.data, h))
+}

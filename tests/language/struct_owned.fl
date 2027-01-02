@@ -1,0 +1,55 @@
+struct Holder {
+    tag: Int,
+    data: Result<Buffer, Int>,
+    extra: Option<Buffer>,
+}
+
+fn bufSum(buf: &Result<Buffer, Int>) -> Int {
+    var total = 0
+    let n = bufferLen(buf)
+    for i in range(0, n) {
+        total = total + valueOr(bufferGet(buf, i), 0)
+    }
+    return total
+}
+
+fn inspectHolder(h: &Holder) -> Int {
+    return h.tag + bufSum(&h.data) + bufferLen(h.extra)
+}
+
+fn makeHolder(tag: Int, first: Int) -> Result<Holder, Int> {
+    var b = bufferNew(2)
+    let p1 = bufferPush(b, first)
+    let p2 = bufferPush(b, first + 1)
+    var e = bufferTryNew(1)
+    let pe = bufferPush(e, 99)
+    return Ok(Holder {
+        tag: tag,
+        data: b,
+        extra: e,
+    })
+}
+
+fn takeHolder(h: Holder) -> Int {
+    return h.tag + bufferLen(h.data)
+}
+
+fn propagateHolder(tag: Int) -> Result<Int, Int> {
+    let h = makeHolder(tag, 5)?
+    let total = inspectHolder(&h)
+    return Ok(total + takeHolder(h))
+}
+
+fn main() {
+    let res = propagateHolder(10)
+    print(valueOr(res, -1))
+    print(match makeHolder(7, 3) {
+        Ok(h) => h.tag,
+        Err(c) => -c,
+    })
+    let tempTag = match makeHolder(4, 1) {
+        Ok(h) => inspectHolder(&h),
+        Err(c) => -c,
+    }
+    print(tempTag)
+}
