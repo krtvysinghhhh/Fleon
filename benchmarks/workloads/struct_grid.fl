@@ -1,0 +1,32 @@
+struct Vec2 {
+    x: Int,
+    y: Int,
+}
+
+fn step(p: &Vec2, k: Int) -> Result<Vec2, Int> {
+    if k == 0 {
+        return Err(1)
+    }
+    return Ok(Vec2 {
+        x: p.x + k,
+        y: p.y + p.x - k,
+    })
+}
+
+fn main() {
+    let iters = argInt(0)
+    var cur = Vec2 { x: 1, y: 2 }
+    var acc = 0
+    for i in range(1, iters + 1) {
+        let next = match step(&cur, i - (i / 17) * 17 + 1) {
+            Ok(v) => v,
+            Err(_) => Vec2 { x: 0, y: 0 },
+        }
+        acc = acc + next.x - next.y
+        cur = Vec2 {
+            x: next.x - (next.x / 1000) * 1000,
+            y: next.y - (next.y / 1000) * 1000,
+        }
+    }
+    print(acc)
+}

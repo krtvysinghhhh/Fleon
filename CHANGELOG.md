@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added reproducible Rust vs. Fleon benchmark suite (`benchmarks/run_benchmarks.py`,
+  `benchmarks/workloads/`, `tests/test_benchmarks.py`) measuring runtime,
+  variance, peak RSS, binary size, and compile time against `rustc -C opt-level=2`
+  and `rustc -C opt-level=2 -C overflow-checks=on`.
 - Added user-defined `struct` types with named fields, `Name { field: expr }`
   construction, `.field` access, cycle rejection, per-target C/Wasm layout and
   field-offset static assertions, recursive ownership and cleanup, and

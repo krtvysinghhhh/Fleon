@@ -1,0 +1,17 @@
+fn sumBuffer(buf: &Result<Buffer, Int>) -> Int {
+    var total = 0
+    let n = bufferLen(buf)
+    for i in range(0, n) {
+        total = total + valueOr(bufferGet(buf, i), 0)
+    }
+    return total
+}
+
+fn main() {
+    let count = argInt(0)
+    var buf = bufferNew(64)
+    for i in range(0, count) {
+        let pushed = bufferPush(buf, i * 3 + 1)
+    }
+    print(sumBuffer(&buf))
+}
