@@ -1,0 +1,8 @@
+fn modify(values: &mut Result<Buffer, Int>, other: &Result<Buffer, Int>) -> Int {
+    return bufferLen(other)
+}
+
+fn main() {
+    var values = bufferNew(1)
+    print(modify(&mut values, &values))
+}

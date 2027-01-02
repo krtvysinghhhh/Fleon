@@ -9,13 +9,21 @@ allocate-copy-free growth. `tests/test_memory_backends.py` passes 8/8, including
 allocation-failure coverage for both backends. The full local gate passes strict
 fmt/Clippy, 55 Rust unit tests and compiler/debug/runtime integrations,
 generated checks, 500 deterministic mutations, tooling and release/package
-suites, and 52/52 language fixtures on evaluator, native, and WebAssembly.
-`buffer_accum` on this macOS arm64 host measured 5.621 ms and 18,160 KiB peak
-RSS for Fleon versus 7.323 ms and 19,360 KiB for Rust `-O2`; `struct_grid` was
-9.502 vs 14.628 ms, while `numeric_collatz` was 33.928 vs 25.553 ms (7 runs
-plus warmup). These results are specific to three workloads. `verify-build`
-produced byte-identical native outputs. Next: mutable borrowed parameters
-(`&mut T`) with exclusive-access checks and native/Wasm parity.
+suites, and 57/57 language fixtures on evaluator, native, and WebAssembly.
+`verify-build` produced byte-identical native outputs for the buffer workload.
+
+Mutable borrowed parameters (`&mut T`) now parse and type-check, require
+mutable local bindings, forward across user-function calls, and let a callee
+mutate an owned buffer through `bufferPush`. Shared borrow behavior remains
+intact. New fixtures cover forwarding, mutation, immutable-binding rejection,
+overlapping aliases, mutable temporaries and use of `&mut` with read-only
+parameters. The feature passes 57/57 language fixtures on evaluator/native/
+WebAssembly and 8/8 memory tests, including ASan/UBSan. After routing the
+buffer benchmark through a user-defined mutable borrow, a 15-run macOS arm64
+series measured Fleon/Rust `-O2` at 7.697/7.181 ms (`buffer_accum`),
+9.492/14.937 ms (`struct_grid`), and 37.201/26.655 ms (`numeric_collatz`, with
+high Fleon variance). Next: user-defined enums as tagged unions with exhaustive
+matching and recursive cleanup.
 
 The typed IR now has a structural verifier that re-checks types, locals, calls,
 patterns, propagation and drop operations after parsing and optimization, and

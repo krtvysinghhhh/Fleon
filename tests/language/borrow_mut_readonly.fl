@@ -1,0 +1,8 @@
+fn inspect(values: &Result<Buffer, Int>) -> Int {
+    return bufferLen(values)
+}
+
+fn main() {
+    var values = bufferNew(1)
+    print(inspect(&mut values))
+}

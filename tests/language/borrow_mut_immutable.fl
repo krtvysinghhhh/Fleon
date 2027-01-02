@@ -1,0 +1,8 @@
+fn append(values: &mut Result<Buffer, Int>) -> Int {
+    return errorCode(bufferPush(values, 1))
+}
+
+fn main() {
+    let values = bufferNew(0)
+    print(append(&mut values))
+}

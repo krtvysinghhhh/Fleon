@@ -41,7 +41,9 @@ python3 benchmarks/run_benchmarks.py --smoke --runs 2 --compile-runs 1
 
 - `numeric_collatz`: Collatz stopping-time sum (tight integer control-flow loop
   and checked arithmetic).
-- `buffer_accum`: Owned heap `Buffer` / `Vec<i64>` growth (`push`) and borrowed
-  read summation (`&Result<Buffer, Int>` / `&Result<Vec<i64>, i64>`).
+- `buffer_accum`: Owned heap `Buffer` / `Vec<i64>` growth (`push`) through a
+  user-defined mutable borrow and borrowed read summation (`&mut
+  Result<Buffer, Int>` plus `&Result<Buffer, Int>` / Rust `&mut Vec<i64>` plus
+  `&Vec<i64>`).
 - `struct_grid`: User-defined `struct` construction, borrowed struct parameters
   (`&Vec2`), and `Result`/`match` handling in a loop.

@@ -6,8 +6,8 @@ A program contains one `fn main() { ... }` entry point. Top-level declarations
 may define functions and `struct` types in any order (for example
 `struct Point { x: Int, y: Int }` and
 `fn double(value: Int) -> Int { return value * 2 }`). Parameters may also be
-read-only borrows using `&T` (for example `fn sum(buf: &Result<Buffer, Int>) -> Int`),
-called explicitly with `&expr`. Supported types are
+borrowed using `&T` or `&mut T`, called explicitly with `&expr` or
+`&mut expr`. Supported types are
 `Int`, `Bool`, `Text`, `Buffer`, user-defined `struct` types, and structural
 `Result<T, E>` and `Option<T>` types built recursively from them. Structs must
 declare at least one field (up to 64), may not be recursive (directly or
@@ -109,12 +109,16 @@ inspected by read-only builtins or borrowed via `&s.field`. A mutable owning bin
 releasing its previous storage. Passing one to an owning user-function
 parameter moves it and later use by the caller is a compile-time error.
 Passing `&value` to a read-only borrowed parameter (`&T`) lends access for the
-duration of the call without moving ownership; borrowed parameters may be
-inspected, forwarded via `&param`, or read repeatedly (including across loop
-iterations), and cannot be moved, mutated, or returned as owned values. Passing
-`&temp` for an owned temporary destroys the temporary after the call returns.
-Moving or mutating a local in the same call where it is borrowed is rejected at
-compile time.
+duration of the call without moving ownership; it may be forwarded via
+`&param`, read repeatedly (including across loop iterations), and cannot be
+moved, mutated, or returned as owned. Passing `&temp` for an owned temporary
+destroys it after the call returns. Passing `&mut value` to an exclusive
+mutable borrowed parameter (`&mut T`) requires a mutable local binding. The
+callee may use mutable operations such as `bufferPush` through that parameter
+and may forward it as `&mut param`. A mutable borrow cannot overlap another
+borrow of the same local in the same call. Moving or mutating a local while it
+is borrowed is rejected at compile time. Mutable borrows of temporary values
+are rejected.
 Returning one transfers ownership to the caller. The compiler inserts
 recursive destruction at scope and function exits, including early returns,
 `?` propagation, match arm exits, break and continue, and clears moved values

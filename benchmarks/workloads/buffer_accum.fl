@@ -1,3 +1,7 @@
+fn append(buf: &mut Result<Buffer, Int>, value: Int) -> Int {
+    return errorCode(bufferPush(buf, value))
+}
+
 fn sumBuffer(buf: &Result<Buffer, Int>) -> Int {
     var total = 0
     let n = bufferLen(buf)
@@ -11,7 +15,7 @@ fn main() {
     let count = argInt(0)
     var buf = bufferNew(64)
     for i in range(0, count) {
-        let pushed = bufferPush(buf, i * 3 + 1)
+        let pushed = append(&mut buf, i * 3 + 1)
     }
     print(sumBuffer(&buf))
 }

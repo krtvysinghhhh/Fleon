@@ -2,7 +2,7 @@
 //! expression becomes a separate statement, including function arguments.
 //! Sum types use a general tagged representation generated from the type
 //! table with layout assertions and recursive destruction helpers.
-use crate::ir::{Expr, ExprKind, Function, MatchArm, Pattern, Program, Stmt};
+use crate::ir::{BorrowKind, Expr, ExprKind, Function, MatchArm, Pattern, Program, Stmt};
 use crate::modules::SourceMap;
 use crate::types::{TypeKind, Types};
 use crate::{Kind, Type};
@@ -105,12 +105,10 @@ fn c_type(t: Type) -> String {
 
 fn signature(f: &Function) -> String {
     let mut params = (0..f.params)
-        .map(|i| {
-            if f.borrowed_params[i] {
-                format!("const {} *v{i}", c_type(f.locals[i]))
-            } else {
-                format!("{} v{i}", c_type(f.locals[i]))
-            }
+        .map(|i| match f.param_modes[i] {
+            BorrowKind::Value => format!("{} v{i}", c_type(f.locals[i])),
+            BorrowKind::Shared => format!("const {} *v{i}", c_type(f.locals[i])),
+            BorrowKind::Mutable => format!("{} *v{i}", c_type(f.locals[i])),
         })
         .collect::<Vec<_>>()
         .join(",");
@@ -530,7 +528,7 @@ struct Lower<'a> {
     map: Option<&'a SourceMap>,
     owned: Vec<usize>,
     local_types: Vec<Type>,
-    borrowed_params: Vec<bool>,
+    param_modes: Vec<BorrowKind>,
     owned_temps: Vec<(Type, String)>,
     result: Option<Type>,
     types: &'a Types,
@@ -538,7 +536,9 @@ struct Lower<'a> {
 
 impl Lower<'_> {
     fn is_borrowed(&self, slot: usize) -> bool {
-        self.borrowed_params.get(slot).copied().unwrap_or(false)
+        self.param_modes
+            .get(slot)
+            .is_some_and(|mode| *mode != BorrowKind::Value)
     }
     fn place_expr(&self, e: &Expr) -> Option<String> {
         match &e.kind {
@@ -668,7 +668,7 @@ impl Lower<'_> {
                 let taken = self.take_place(e.ty, &format!("v{n}"));
                 self.temp(e.ty, &taken)
             }
-            Borrow(_) => unreachable!("verified borrow outside call"),
+            Borrow(_, _) => unreachable!("verified borrow outside call"),
             StructLit(inits) => {
                 let mut lowered = vec![String::new(); inits.len()];
                 for (idx, init) in inits {
@@ -758,7 +758,7 @@ impl Lower<'_> {
                 let mut borrowed_temps: Vec<(Type, String)> = Vec::new();
                 let mut lowered = Vec::with_capacity(args.len());
                 for arg in args {
-                    if let Borrow(inner) = &arg.kind {
+                    if let Borrow(_, inner) = &arg.kind {
                         let ptr = if let Some(lval) = self.borrow_place(inner) {
                             lval
                         } else {
@@ -863,7 +863,7 @@ impl Lower<'_> {
                         self.forget_temp(&name);
                     }
                     for (arg, lowered) in args.iter().zip(&lowered) {
-                        if !matches!(arg.kind, Borrow(_)) && self.types.owns_resources(arg.ty) {
+                        if !matches!(arg.kind, Borrow(_, _)) && self.types.owns_resources(arg.ty) {
                             self.forget_temp(lowered);
                         }
                     }
@@ -1182,7 +1182,7 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         map,
         owned: Vec::new(),
         local_types: Vec::new(),
-        borrowed_params: Vec::new(),
+        param_modes: Vec::new(),
         owned_temps: Vec::new(),
         result: None,
         types: &program.types,
@@ -1203,7 +1203,7 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
         }
         writeln!(out.c, "{} {{\nenter();", signature(f)).unwrap();
         out.local_types = f.locals.clone();
-        out.borrowed_params = f.borrowed_params.clone();
+        out.param_modes = f.param_modes.clone();
         out.result = f.result;
         out.owned_temps.clear();
         out.owned = f
@@ -1212,7 +1212,9 @@ fn lower(program: &Program, map: Option<&SourceMap>) -> String {
             .enumerate()
             .filter_map(|(slot, ty)| {
                 (program.types.owns_resources(*ty)
-                    && !f.borrowed_params.get(slot).copied().unwrap_or(false))
+                    && f.param_modes
+                        .get(slot)
+                        .is_none_or(|mode| *mode == BorrowKind::Value))
                 .then_some(slot)
             })
             .collect();

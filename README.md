@@ -80,7 +80,7 @@ flowchart LR
 
 Supported constructs (see [LANGUAGE.md](LANGUAGE.md) for the normative subset):
 
-- `fn main()` entry point and typed functions with positional value or read-only borrowed (`&T`) arguments.
+- `fn main()` entry point and typed functions with positional value, read-only (`&T`), and exclusive mutable (`&mut T`) arguments.
 - `Int`, `Bool`, `Text`, `Buffer`, user-defined `struct` types, `IntResult`, and structural `Result<T, E>` / `Option<T>` types.
 - `let` / `var`, assignment, blocks, `if`/`else`, `while`, `for ... in range(...)`, `break`, `continue`, `return`, `match`, and `?` propagation.
 - Checked 64-bit integer arithmetic and boolean logic with short-circuit evaluation.

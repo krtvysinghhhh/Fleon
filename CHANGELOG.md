@@ -2,17 +2,24 @@
 
 ## Unreleased
 
+- Added exclusive mutable borrowed parameters (`&mut T`, called with
+  `&mut value`) for mutable local bindings. They lower to `T *` in C, support
+  forwarding through user functions and mutation of owned buffers through
+  `bufferPush`, and reject conflicting aliases and temporary mutable borrows.
+  Read-only `&T` behavior remains covered, including owned temporary cleanup.
 - Buffer capacity growth now uses a tracked resize in the native allocator,
   avoiding a second live buffer while preserving the original allocation on
   failure. WebAssembly retains tracked allocate-copy-free growth. Native and
   WebAssembly allocation-failure tests verify that failed growth preserves the
   old buffer and its contents.
-- Re-measured the full benchmark suite on macOS arm64 (7 runs plus warmup).
-  Fleon `buffer_accum` measured 5.621 ms and 18,160 KiB peak RSS versus Rust
-  `-O2` at 7.323 ms and 19,360 KiB; Fleon `struct_grid` measured 9.502 ms
-  versus 14.628 ms; Fleon `numeric_collatz` measured 33.928 ms versus
-  25.553 ms. Fleon leads on two workloads and trails on one; this does not
-  establish a general performance advantage.
+- Re-measured the full benchmark suite on macOS arm64 (15 runs plus warmup)
+  after routing buffer growth through a user-defined mutable borrow. Fleon
+  `buffer_accum` measured 7.697 ms median and 18,160 KiB peak RSS versus Rust
+  `-O2` at 7.181 ms and 19,360 KiB; Fleon `struct_grid` measured 9.492 ms
+  versus 14.937 ms; Fleon `numeric_collatz` measured 37.201 ms versus
+  26.655 ms. Fleon uses less peak RSS in `buffer_accum` and is faster on
+  `struct_grid`, while losing runtime on the other two workloads; the numeric
+  run had high variance. This does not establish a general performance win.
 - Added reproducible Rust vs. Fleon benchmark suite (`benchmarks/run_benchmarks.py`,
   `benchmarks/workloads/`, `tests/test_benchmarks.py`) measuring runtime,
   variance, peak RSS, binary size, and compile time against `rustc -C opt-level=2`

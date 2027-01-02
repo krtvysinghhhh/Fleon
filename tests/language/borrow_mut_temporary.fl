@@ -1,0 +1,7 @@
+fn append(values: &mut Result<Buffer, Int>) -> Int {
+    return errorCode(bufferPush(values, 1))
+}
+
+fn main() {
+    print(append(&mut bufferNew(1)))
+}

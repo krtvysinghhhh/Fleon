@@ -1,0 +1,15 @@
+fn append(values: &mut Result<Buffer, Int>, value: Int) -> Int {
+    return errorCode(bufferPush(values, value))
+}
+
+fn forward(values: &mut Result<Buffer, Int>, value: Int) -> Int {
+    return append(&mut values, value)
+}
+
+fn main() {
+    var values = bufferNew(1)
+    print(append(&mut values, 17))
+    print(forward(&mut values, 23))
+    print(bufferLen(values))
+    print(valueOr(bufferGet(values, 1), -1))
+}

@@ -15,11 +15,16 @@ parameter or constructor payload moves it, and returning one transfers
 ownership; the source becomes moved and any later use is a compile-time
 error. Read-only borrowed parameters (`param: &T`, called with `&arg`) lend
 access without transferring ownership and are lowered to `const T *` in C.
-Borrowed owned parameters cannot be moved, mutated, copied, or returned, and
-the callee never destroys them. Temporaries borrowed at a call site (`&expr`)
-are destroyed by the caller immediately after the call returns. Simultaneous
-read-only borrows of the same local are allowed, while moving or mutating a
-local in the same call where it is borrowed is rejected at compile time.
+Exclusive mutable borrowed parameters (`param: &mut T`, called with `&mut arg`)
+are lowered to `T *` and require a mutable local binding. Mutable borrows may be
+forwarded to another mutable parameter and allow mutable operations such as
+`bufferPush` through the parameter. A mutable borrow cannot overlap another
+borrow of the same local in one call. Borrowed owned parameters cannot be moved
+or returned, and the callee never destroys them. Shared borrowed owned values
+cannot be mutated. Shared borrows of temporaries (`&expr`) are destroyed by the
+caller immediately after the call returns; mutable borrows of temporaries are
+rejected. Moving or mutating a local in the same call where it is borrowed is
+rejected at compile time.
 
 `bufferLen` and `bufferGet` borrow without changing ownership. `bufferPush`
 requires a mutable wrapper binding and mutates through a compiler-recognized
